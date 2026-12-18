@@ -41,7 +41,7 @@ The next ticket or refund number is made from the length of these lists, so a re
 | (private) a refund check helper | order ID, SKU, reason | the first broken rule, or the amount | R7 to R13; used by both `check_refund` and `issue_refund` so they can never disagree |
 
 ## 5. Screens
-None. This feature has no screen and no AI. By hand, the student asks AI for a tiny script that prints the 7 calls in the assignment (Part 7, Feature 1) and compares them with the expected results.
+None. This feature has no screen and no AI. By hand, the student asks AI for a tiny script that prints the 6 calls in the assignment (Part 7, Feature 1) and compares them with the expected results.
 
 ## 6. Test plan
 Every acceptance criterion has its own test. Parametrised tests (one test, several inputs) are fine.
