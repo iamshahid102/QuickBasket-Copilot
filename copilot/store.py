@@ -12,6 +12,14 @@ from copilot.safety import mask_pii
 
 _ORDER_ID_RE = re.compile(r"^#?\s*QB[-\s]?\d{4}$", re.IGNORECASE)
 
+_VALID_REASONS = {"damaged", "wrong_item", "missing", "expired", "not_working", "changed_mind"}
+_COMMON_REASONS = {"damaged", "wrong_item", "missing"}
+_CATEGORY_REASONS = {
+    "expired": {"fresh", "grocery"},
+    "not_working": {"electronics"},
+    "changed_mind": {"grocery", "household"},
+}
+
 
 def normalize_order_id(text: object) -> str | None:
     """Turn a typed order ID into 'QB-1001', or None if it is not an order ID (R1)."""
@@ -110,3 +118,43 @@ class Store:
     def list_refunds(self) -> list[dict]:
         """Return copies of all refunds (R14, R18)."""
         return [dict(refund) for refund in self.refunds]
+
+    def _refund_check(self, order_id: object, sku: object, reason: object) -> tuple[int, str | None, str, str, str]:
+        """Apply every refund rule in order; return (amount, error, order_id, sku, reason)."""
+        normalized_order = normalize_order_id(order_id)
+        if normalized_order is None or normalized_order not in self._orders:
+            return 0, "Order not found.", "", "", ""
+        order = self._orders[normalized_order]
+
+        if order["status"] != "delivered" or not order.get("delivered_on"):
+            return 0, "Order is not delivered.", normalized_order, "", ""
+
+        normalized_sku = sku.strip().upper() if isinstance(sku, str) else ""
+        line = next((item for item in order["items"] if item["sku"] == normalized_sku), None)
+        if line is None:
+            return 0, "Item is not in the order.", normalized_order, normalized_sku, ""
+
+        normalized_reason = re.sub(r"[\s-]+", "_", reason.strip().lower()) if isinstance(reason, str) else ""
+        if normalized_reason not in _VALID_REASONS:
+            return 0, "Refund reason is not valid.", normalized_order, normalized_sku, normalized_reason
+
+        category = self._products_by_sku[normalized_sku]["category"]
+        if normalized_reason not in _COMMON_REASONS and category not in _CATEGORY_REASONS[normalized_reason]:
+            return 0, "This reason does not fit the product category.", normalized_order, normalized_sku, normalized_reason
+
+        delivered_on = date.fromisoformat(order["delivered_on"])
+        limit = 1 if category == "fresh" else 7
+        if (self.today - delivered_on).days > limit:
+            return 0, "Too late to refund this item.", normalized_order, normalized_sku, normalized_reason
+
+        if any(refund["order_id"] == normalized_order and refund["sku"] == normalized_sku for refund in self.refunds):
+            return 0, "This item line was already refunded.", normalized_order, normalized_sku, normalized_reason
+
+        return line["qty"] * line["price"], None, normalized_order, normalized_sku, normalized_reason
+
+    def check_refund(self, order_id: object, sku: object, reason: object) -> dict:
+        """Say if an item line can be refunded and for how much (R7 to R13)."""
+        amount, error, _, _, _ = self._refund_check(order_id, sku, reason)
+        if error is not None:
+            return {"eligible": False, "amount": 0, "message": error}
+        return {"eligible": True, "amount": amount, "message": "Refund is eligible."}
