@@ -20,6 +20,16 @@ _CATEGORY_REASONS = {
     "changed_mind": {"grocery", "household"},
 }
 
+_TICKET_CATEGORIES = {
+    "order_status",
+    "refund",
+    "delivery_problem",
+    "product_question",
+    "complaint",
+    "other",
+}
+_TICKET_PRIORITIES = {"low", "normal", "high", "urgent"}
+
 
 def normalize_order_id(text: object) -> str | None:
     """Turn a typed order ID into 'QB-1001', or None if it is not an order ID (R1)."""
@@ -110,6 +120,37 @@ class Store:
                 if len(results) == 5:
                     break
         return results
+
+    def create_ticket(
+        self,
+        summary: object,
+        category: object,
+        priority: object,
+        order_id: object = None,
+    ) -> dict:
+        """Check ticket fields and record a ticket, or refuse with no number used (R15 to R17)."""
+        if not isinstance(summary, str) or not summary.strip() or len(summary) > 200:
+            return {"ok": False, "error": "Summary must be 1 to 200 characters and not only spaces."}
+        if not isinstance(category, str) or category not in _TICKET_CATEGORIES:
+            return {"ok": False, "error": "Ticket category is not valid."}
+        if not isinstance(priority, str) or priority not in _TICKET_PRIORITIES:
+            return {"ok": False, "error": "Ticket priority is not valid."}
+        normalized_order = None
+        if order_id is not None:
+            normalized_order = normalize_order_id(order_id)
+            if normalized_order is None or normalized_order not in self._orders:
+                return {"ok": False, "error": "Order not found."}
+        ticket_id = f"T-{len(self.tickets) + 1:04d}"
+        self.tickets.append(
+            {
+                "ticket_id": ticket_id,
+                "summary": summary,
+                "category": category,
+                "priority": priority,
+                "order_id": normalized_order,
+            }
+        )
+        return {"ok": True, "ticket_id": ticket_id}
 
     def list_tickets(self) -> list[dict]:
         """Return copies of all tickets (R17, R18)."""
