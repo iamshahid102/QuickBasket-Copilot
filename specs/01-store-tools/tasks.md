@@ -14,4 +14,4 @@
 - [x] 8 (R13, R14): Build `issue_refund` (re-checks with the same helper, numbers, no number on refusal) | Files: copilot/store.py | Done when: the R13 and R14 tests pass
 - [x] 9 (R15, R16, R17): Build `create_ticket` | Files: copilot/store.py | Done when: the R15, R16 and R17 tests pass
 - [x] 10 (all): Try the 6 hand-check calls by hand (assignment Part 7, Feature 1) | Files: a throw-away script, not committed | Done when: every expected result matches
-- [ ] 11: Final checks | Files: specs/01-store-tools/spec.md | Done when: `uv run pytest` is all green, you did the hand checks in the assignment (Part 7), the spec Status is Done, and spec, plan, tasks and code agree
+- [x] 11: Final checks | Files: specs/01-store-tools/spec.md | Done when: `uv run pytest` is all green, you did the hand checks in the assignment (Part 7), the spec Status is Done, and spec, plan, tasks and code agree
