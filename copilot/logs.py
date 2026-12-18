@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from langchain.agents.middleware import AgentMiddleware
+from langchain_core.messages import ToolMessage
+from langgraph.config import get_config
 
 from copilot.safety import mask_pii
 
@@ -117,3 +122,88 @@ def summarize_logs(path: str | Path) -> dict:
             summary["errors"] += 1
 
     return summary
+
+
+def _content_text(message: Any) -> str:
+    """Read text from a message, including block content."""
+    content = getattr(message, "content", "")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        return "".join(parts)
+    return str(content or "")
+
+
+def _current_thread_id() -> str | None:
+    """Read the thread ID of the current agent run, if there is one."""
+    try:
+        config = get_config()
+    except Exception:
+        return None
+    configurable = config.get("configurable") or {}
+    return configurable.get("thread_id")
+
+
+class LogMiddleware(AgentMiddleware):
+    """Log one chat turn and every tool call, including broken tools (L3 to L5)."""
+
+    def __init__(self, log_path: str | Path) -> None:
+        super().__init__()
+        self.log_path = Path(log_path)
+
+    def _write(self, event: str, thread_id: str | None = None, **fields: Any) -> None:
+        chat_id = thread_id if thread_id is not None else _current_thread_id()
+        if chat_id is not None:
+            fields["thread_id"] = chat_id
+        log_event(self.log_path, event, **fields)
+
+    def before_agent(self, state: dict[str, Any], runtime: Any) -> dict[str, Any] | None:
+        messages = state.get("messages") or []
+        if messages:
+            last = messages[-1]
+            if getattr(last, "type", None) == "human":
+                text = _content_text(last)
+                self._write("message_in", text=text, chars=len(text))
+        return None
+
+    def after_agent(self, state: dict[str, Any], runtime: Any) -> dict[str, Any] | None:
+        messages = state.get("messages") or []
+        if messages:
+            last = messages[-1]
+            if getattr(last, "type", None) == "ai":
+                self._write("message_out", text=_content_text(last))
+        return None
+
+    def wrap_tool_call(self, request: Any, handler: Any) -> Any:
+        tool_call = getattr(request, "tool_call", {}) or {}
+        tool_name = tool_call.get("name") or getattr(getattr(request, "tool", None), "name", "tool")
+        args = tool_call.get("args") or {}
+        runtime = getattr(request, "runtime", None)
+        config = getattr(runtime, "config", None) or {}
+        thread_id = (config.get("configurable") or {}).get("thread_id") or _current_thread_id()
+        started = time.perf_counter()
+        try:
+            result = handler(request)
+        except Exception as exc:
+            ms = max(0, int((time.perf_counter() - started) * 1000))
+            self._write("tool_call", thread_id, tool=tool_name, args=args, ok=False, ms=ms)
+            self._write(
+                "error",
+                thread_id,
+                where=f"tool {tool_name}",
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            raise
+
+        ms = max(0, int((time.perf_counter() - started) * 1000))
+        failed = isinstance(result, ToolMessage) and getattr(result, "status", None) == "error"
+        self._write("tool_call", thread_id, tool=tool_name, args=args, ok=not failed, ms=ms)
+        if failed:
+            self._write("error", thread_id, where=f"tool {tool_name}", error=str(result.content))
+        return result
