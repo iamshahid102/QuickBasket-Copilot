@@ -7,8 +7,10 @@ from pathlib import Path
 from typing import Any
 
 from langchain.agents import create_agent
+from langchain.agents.middleware import ToolErrorMiddleware
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import tool
+from langgraph.checkpoint.memory import InMemorySaver
 
 from copilot.store import Store
 
@@ -105,6 +107,13 @@ def build_system_prompt(store: Store) -> str:
     )
 
 
+def _on_tool_error(exc: Exception, request: Any) -> str:
+    """Give the model a short plain error without traceback or paths (R28)."""
+    tool_call = getattr(request, "tool_call", {}) or {}
+    tool_name = tool_call.get("name") or getattr(getattr(request, "tool", None), "name", "tool")
+    return f"Tool {tool_name} failed with {type(exc).__name__}."
+
+
 def build_agent(
     model: BaseChatModel,
     store: Store,
@@ -114,4 +123,12 @@ def build_agent(
     """Build the support agent from the given model and store (R24 to R29)."""
     tools = _build_tools(store)
     prompt = build_system_prompt(store)
-    return create_agent(model=model, tools=tools, system_prompt=prompt)
+    saver = checkpointer if checkpointer is not None else InMemorySaver()
+    middleware = [ToolErrorMiddleware(_on_tool_error)]
+    return create_agent(
+        model=model,
+        tools=tools,
+        system_prompt=prompt,
+        middleware=middleware,
+        checkpointer=saver,
+    )
