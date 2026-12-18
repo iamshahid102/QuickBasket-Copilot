@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from copilot.logs import summarize_logs
+from copilot.logs import FALLBACK_REPLY, summarize_logs
 
 
 def _message_text(message: Any) -> str:
@@ -82,6 +82,8 @@ def chat_loop(
                         message_text = _message_text(message)
                         if message_text and not getattr(message, "tool_calls", None):
                             reply = message_text
+        if not reply.strip():
+            reply = FALLBACK_REPLY
         write(f"{reply}\n")
 
 

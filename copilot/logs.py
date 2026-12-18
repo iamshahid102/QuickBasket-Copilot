@@ -17,6 +17,7 @@ from copilot.safety import mask_pii
 
 _VALID_LEVELS = {"INFO", "WARNING", "ERROR"}
 _TEXT_LIMITS = {"message_in": 500, "message_out": 500, "guardrail_blocked": 200}
+FALLBACK_REPLY = "Sorry, something went wrong. Please try again."
 
 
 def _clean_text(text: str) -> str:
@@ -177,7 +178,10 @@ class LogMiddleware(AgentMiddleware):
         if messages:
             last = messages[-1]
             if getattr(last, "type", None) == "ai":
-                self._write("message_out", text=_content_text(last))
+                text = _content_text(last)
+                if not text.strip():
+                    text = FALLBACK_REPLY
+                self._write("message_out", text=text)
         return None
 
     def wrap_tool_call(self, request: Any, handler: Any) -> Any:
