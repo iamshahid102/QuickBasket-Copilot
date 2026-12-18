@@ -72,4 +72,48 @@ def log_event(path: str | Path, event: str, level: str = "INFO", **fields: Any) 
 
 def summarize_logs(path: str | Path) -> dict:
     """Count log events by kind; missing files give zeros (L7)."""
-    raise NotImplementedError("summarize_logs is built in Task 5")
+    summary = {
+        "messages_in": 0,
+        "messages_out": 0,
+        "tool_calls": 0,
+        "tool_errors": 0,
+        "blocked": 0,
+        "refunds_approved": 0,
+        "refunds_rejected": 0,
+        "errors": 0,
+    }
+    log_path = Path(path)
+    if not log_path.is_file():
+        return summary
+
+    for raw_line in log_path.read_text(encoding="utf-8").splitlines():
+        if not raw_line.strip():
+            continue
+        try:
+            line = json.loads(raw_line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(line, dict):
+            continue
+
+        event = line.get("event")
+        if event == "message_in":
+            summary["messages_in"] += 1
+        elif event == "message_out":
+            summary["messages_out"] += 1
+        elif event == "tool_call":
+            summary["tool_calls"] += 1
+            if line.get("ok") is False:
+                summary["tool_errors"] += 1
+        elif event in {"guardrail_blocked", "prompt_leak_blocked"}:
+            summary["blocked"] += 1
+        elif event == "approval" and line.get("tool") == "issue_refund":
+            decision = line.get("decision")
+            if decision in {"approve", "auto"}:
+                summary["refunds_approved"] += 1
+            elif decision == "reject":
+                summary["refunds_rejected"] += 1
+        if line.get("level") == "ERROR":
+            summary["errors"] += 1
+
+    return summary
