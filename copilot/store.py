@@ -158,3 +158,20 @@ class Store:
         if error is not None:
             return {"eligible": False, "amount": 0, "message": error}
         return {"eligible": True, "amount": amount, "message": "Refund is eligible."}
+
+    def issue_refund(self, order_id: object, sku: object, reason: object) -> dict:
+        """Check again and record a refund, or refuse with no number used (R13, R14)."""
+        amount, error, normalized_order, normalized_sku, normalized_reason = self._refund_check(order_id, sku, reason)
+        if error is not None:
+            return {"ok": False, "error": error}
+        refund_id = f"RF-{len(self.refunds) + 1:04d}"
+        self.refunds.append(
+            {
+                "refund_id": refund_id,
+                "order_id": normalized_order,
+                "sku": normalized_sku,
+                "reason": normalized_reason,
+                "amount": amount,
+            }
+        )
+        return {"ok": True, "refund_id": refund_id, "amount": amount}
