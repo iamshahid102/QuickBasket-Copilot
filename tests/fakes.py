@@ -24,6 +24,7 @@ class FakeChatModel(BaseChatModel):
 
     replies: list[Any] = Field(default_factory=list)
     received: list[list[BaseMessage]] = Field(default_factory=list)
+    bound_tools: list[Any] = Field(default_factory=list)
 
     @property
     def _llm_type(self) -> str:
@@ -48,7 +49,8 @@ class FakeChatModel(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=reply)])
 
     def bind_tools(self, tools: Any, **kwargs: Any) -> "FakeChatModel":
-        """Accept tools from create_agent; the script already names the tool."""
+        """Accept tools from create_agent and remember them for tests."""
+        self.bound_tools = list(tools)
         return self
 
     def with_structured_output(self, schema: Any, **kwargs: Any) -> RunnableLambda:

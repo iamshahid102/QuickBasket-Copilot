@@ -45,7 +45,7 @@ def get_model() -> BaseChatModel:
     model_name = _setting("MODEL")
     if ":" not in model_name:
         raise RuntimeError(
-            "MODEL must look like google_genai:gemini-3.1-flash-lite (see .env.example)."
+            "MODEL must look like google_genai:<model-name> (see .env.example)."
         )
     rate_limiter = InMemoryRateLimiter(
         requests_per_second=_requests_per_minute() / 60,

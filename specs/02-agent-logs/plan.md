@@ -17,6 +17,7 @@ Build the logger first (no AI), then the agent, then the terminal. `log_event` a
 | tests/test_agent.py | new | tests for R24 to R29 |
 | tests/fakes.py | changed only if needed | the fake model may need to script a tool error or a reply with no text; keep it network free |
 | copilot/store.py | unchanged | used as is (it keeps `data_dir` and `today`) |
+| copilot/config.py | changed | error message no longer contains a literal model name, so no model name is in the code (R29) |
 
 ## 3. Data
 One log line (TECH-REQUIREMENTS section 6):
