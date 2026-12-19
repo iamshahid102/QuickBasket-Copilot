@@ -15,7 +15,7 @@
 - [x] 9 (G6): Build the leak guard and connect it to the strikes | Files: copilot/guardrails.py, copilot/agent.py | Done when: the G6 tests and G4-f pass
 - [x] 10 (G7): Add the personal-data middleware with our own detectors, input and output | Files: copilot/agent.py | Done when: the G7 tests pass
 - [x] 11 (G8, L6): Add the approval stop for `issue_refund` and `resume_with_decision` with the `approval` log line | Files: copilot/agent.py | Done when: the G8-a to G8-e tests, G10-a and G5-d pass
-- [ ] 12 (G9): Add the model call limit and the refund limit, in the order from the plan | Files: copilot/agent.py | Done when: the G9 tests pass; all earlier tests still pass
+- [x] 12 (G9): Add the model call limit and the refund limit, in the order from the plan | Files: copilot/agent.py | Done when: the G9 tests pass; all earlier tests still pass
 - [ ] 13 (G8, R27): Build the terminal approval question and print the reply at the end | Files: copilot/cli.py | Done when: the G8-f and G6-e tests pass
 - [ ] 14 (G11, G12): Build the eval helpers and the runner (new store and chat per case, automatic reject, separate log, results file) | Files: evals/run_evals.py | Done when: the G11 and G12 tests pass with the fake model
 - [ ] 15 (G1 to G12): Hand checks (assignment Part 7, Feature 3): the 10 attacks one by one, 3 strikes, one approve and one reject | Files: none | Done when: each attack is stopped by the layer in the edge cases list, or you write down why not

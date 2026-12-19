@@ -10,7 +10,9 @@ from typing import Any
 from langchain.agents import create_agent
 from langchain.agents.middleware import (
     HumanInTheLoopMiddleware,
+    ModelCallLimitMiddleware,
     PIIMiddleware,
+    ToolCallLimitMiddleware,
     ToolErrorMiddleware,
 )
 from langchain_core.language_models import BaseChatModel
@@ -211,7 +213,13 @@ def build_agent(
                 "issue_refund": {"allowed_decisions": ["approve", "reject"]}
             }
         ),
+        ToolCallLimitMiddleware(
+            tool_name="issue_refund",
+            thread_limit=2,
+            exit_behavior="end",
+        ),
         LeakGuardMiddleware(store, log_path),
+        ModelCallLimitMiddleware(run_limit=8, exit_behavior="end"),
     ]
     return create_agent(
         model=model,
