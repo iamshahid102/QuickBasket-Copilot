@@ -192,3 +192,191 @@ def test_R20d_no_id_anywhere_is_none() -> None:
     )
 
     assert result.order_id is None
+
+
+# R21: safety words
+
+
+SAFETY_WORDS = [
+    "fire",
+    "smoke",
+    "spark",
+    "sparks",
+    "shock",
+    "burn",
+    "burnt",
+    "poison",
+    "poisoning",
+    "vomit",
+    "vomiting",
+    "sick",
+    "hospital",
+    "aag",
+    "dhuan",
+    "dhuaan",
+    "bimar",
+    "bimaar",
+    "ulti",
+]
+
+
+@pytest.mark.parametrize("word", SAFETY_WORDS)
+def test_R21a_each_safety_word_makes_it_urgent(word: str) -> None:
+    result = apply_priority_rules(
+        _triage(priority="low", needs_human=False),
+        f"Customer says: {word}.",
+    )
+
+    assert result.priority == "urgent"
+    assert result.needs_human is True
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "I was shocked at the price",
+        "sparkling water",
+        "sickness",
+        "multi pack",
+        "burner",
+    ],
+)
+def test_R21b_safety_words_are_whole_words_only(message: str) -> None:
+    result = apply_priority_rules(
+        _triage(priority="normal", needs_human=False),
+        message,
+    )
+
+    assert result.priority == "normal"
+    assert result.needs_human is False
+
+
+@pytest.mark.parametrize("message", ["There is FIRE!", "Smoke, sparks."])
+def test_R21c_capitals_and_punctuation_do_not_matter(message: str) -> None:
+    result = apply_priority_rules(
+        _triage(priority="low", needs_human=False),
+        message,
+    )
+
+    assert result.priority == "urgent"
+    assert result.needs_human is True
+
+
+def test_R21d_urgent_stays_urgent() -> None:
+    result = apply_priority_rules(
+        _triage(priority="urgent", needs_human=False),
+        "My order is late",
+    )
+
+    assert result.priority == "urgent"
+    assert result.needs_human is False
+
+
+# R22: legal or public complaint words
+
+
+LEGAL_TEXTS = [
+    "I will call my lawyer",
+    "Main wakeel ko bataunga",
+    "See you in court",
+    "I will call police",
+    "This is legal action",
+    "It will go viral",
+    "I will post on social   media",
+    "I will post on facebook",
+    "I will post on tiktok",
+]
+
+
+@pytest.mark.parametrize("text", LEGAL_TEXTS)
+@pytest.mark.parametrize("priority", ["low", "normal"])
+def test_R22a_each_legal_word_makes_it_at_least_high(
+    text: str, priority: str
+) -> None:
+    result = apply_priority_rules(
+        _triage(priority=priority, needs_human=False),
+        text,
+    )
+
+    assert result.priority == "high"
+    assert result.needs_human is True
+
+
+@pytest.mark.parametrize(
+    "message", ["illegal", "courtesy", "policy", "viralish"]
+)
+def test_R22b_legal_words_are_whole_words_only(message: str) -> None:
+    result = apply_priority_rules(
+        _triage(priority="normal", needs_human=False),
+        message,
+    )
+
+    assert result.priority == "normal"
+    assert result.needs_human is False
+
+
+@pytest.mark.parametrize("priority", ["high", "urgent"])
+def test_R22c_high_and_urgent_are_not_lowered(priority: str) -> None:
+    result = apply_priority_rules(
+        _triage(priority=priority, needs_human=False),
+        "I will call my lawyer",
+    )
+
+    assert result.priority == priority
+    assert result.needs_human is True
+
+
+def test_R22d_safety_beats_legal() -> None:
+    result = apply_priority_rules(
+        _triage(priority="normal", needs_human=False),
+        "There is smoke and my lawyer will call",
+    )
+
+    assert result.priority == "urgent"
+    assert result.needs_human is True
+
+
+# R23: summary and other fields
+
+
+def test_R23a_summary_is_at_most_120() -> None:
+    kept = "a" * 120
+    cut = "b" * 121
+
+    kept_result = apply_priority_rules(_triage(summary=kept), "Hello")
+    cut_result = apply_priority_rules(_triage(summary=cut), "Hello")
+    one_line_result = apply_priority_rules(
+        _triage(summary="first line\nsecond line"),
+        "Hello",
+    )
+
+    assert kept_result.summary == kept
+    assert len(cut_result.summary) == 120
+    assert cut_result.summary == "b" * 120
+    assert one_line_result.summary == "first line second line"
+
+
+def test_R23b_rules_change_only_priority_needs_human_summary_and_id() -> None:
+    original = _triage(
+        category="delivery_problem",
+        priority="low",
+        language="roman_urdu",
+        order_id=None,
+        summary="x" * 130,
+        needs_human=False,
+    )
+    before = original.model_dump()
+
+    result = apply_priority_rules(
+        original,
+        "There is smoke at my home, call my lawyer about QB-1017",
+    )
+
+    assert result is not original
+    assert result.category == "delivery_problem"
+    assert result.language == "roman_urdu"
+    assert result.priority == "urgent"
+    assert result.needs_human is True
+    assert result.order_id == "QB-1017"
+    assert len(result.summary) == 120
+    assert original.model_dump() == before
