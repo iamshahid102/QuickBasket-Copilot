@@ -1,7 +1,7 @@
 # Spec: Ticket triage (bonus)
 
 - Feature: 04 Ticket triage, bonus (R19 to R23)
-- Status: Draft
+- Status: Done
 <!-- Draft = being written. Checked = you checked it against the brief. Done = merged. -->
 
 > A spec says WHAT and WHY. Do not write code, file names or libraries here.
@@ -76,3 +76,5 @@ The client is not available, so these are open points. Each row says what we ass
 
 ## 8. Change log
 - v1 (2026-12-17): first version (Draft)
+- v2 (2026-12-19): checked against the brief and technical rules; Status Checked.
+- v3 (2026-12-19): Status Done after final checks: tests green, hand checks done and triage eval target met.
