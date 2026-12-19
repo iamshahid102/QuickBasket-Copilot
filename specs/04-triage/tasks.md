@@ -4,7 +4,7 @@
 
 > Each task takes 30 minutes or less. Write tests before code. Tick [x] only when the check passes.
 
-- [ ] 1 (R19, R20): Write failing tests for the shape, the model call and the order ID | Files: tests/test_triage.py, tests/fakes.py (if needed) | Done when: the tests run and fail
+- [x] 1 (R19, R20): Write failing tests for the shape, the model call and the order ID | Files: tests/test_triage.py, tests/fakes.py (if needed) | Done when: the tests run and fail
 - [ ] 2 (R21, R22, R23): Write failing tests for the safety, legal and summary rules | Files: tests/test_triage.py | Done when: the tests run and fail; at least 6 tests, every criterion has one; commit "Tests: triage (failing)"
 - [ ] 3 (R19): Build `TicketTriage` with allowed values | Files: copilot/triage.py | Done when: the R19-a test passes
 - [ ] 4 (R20 to R23): Build `apply_priority_rules` | Files: copilot/triage.py | Done when: the R20 to R23 tests pass
