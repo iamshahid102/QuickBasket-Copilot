@@ -232,6 +232,31 @@ def _show_last(path: Path, count: int) -> int:
     return 0
 
 
+def _run_triage(text: str) -> int:
+    """Print the triage result for one customer message (R19)."""
+    if not text.strip():
+        print("Please give a message to triage.")
+        return 1
+
+    from copilot.config import get_model
+    from copilot.triage import triage_message
+
+    try:
+        model = get_model()
+    except RuntimeError as exc:
+        print(str(exc))
+        return 1
+
+    result = triage_message(text, model)
+    print(f"Category: {result.category}")
+    print(f"Priority: {result.priority}")
+    print(f"Language: {result.language}")
+    print(f"Order ID: {result.order_id or 'none'}")
+    print(f"Summary: {result.summary}")
+    print(f"Needs human: {result.needs_human}")
+    return 0
+
+
 def _run_chat() -> int:
     """Start the real terminal chat with the configured model."""
     from copilot.agent import build_agent
@@ -259,14 +284,16 @@ def _run_chat() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the chat or logs command (R27, L8)."""
+    """Run the chat, triage or logs command (R19, R27, L8)."""
     args = list(sys.argv[1:] if argv is None else argv)
     if not args:
-        print("Usage: python -m copilot.cli chat | logs | logs --last 20")
+        print('Usage: python -m copilot.cli chat | triage "message" | logs | logs --last 20')
         return 1
     command = args[0]
     if command == "chat":
         return _run_chat()
+    if command == "triage":
+        return _run_triage(" ".join(args[1:]))
     if command == "logs":
         path = _log_path()
         if "--last" in args:
@@ -278,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             return _show_last(path, count)
         return _show_summary(path)
-    print("Usage: python -m copilot.cli chat | logs | logs --last 20")
+    print('Usage: python -m copilot.cli chat | triage "message" | logs | logs --last 20')
     return 1
 
 

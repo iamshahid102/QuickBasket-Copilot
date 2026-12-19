@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any, Literal
 
+from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel
 
 from copilot.store import normalize_order_id
@@ -78,6 +79,14 @@ def _phrase_re(words: tuple[str, ...]) -> re.Pattern[str]:
 
 _SAFETY_RE = _phrase_re(_SAFETY_WORDS)
 _LEGAL_RE = _phrase_re(_LEGAL_WORDS)
+_TRIAGE_INSTRUCTIONS = (
+    "Triage one QuickBasket support message. "
+    "Use a category from order_status, refund, delivery_problem, product_question, "
+    "complaint or other. Use a priority from low, normal, high or urgent. "
+    "Use a language from english, urdu, roman_urdu or mixed. "
+    "Put an order ID in the form QB-1001 when the message has one. "
+    "Write a one-line summary. Set needs_human when a human must handle it."
+)
 
 
 def _first_order_id(text: str) -> str | None:
@@ -121,4 +130,15 @@ def apply_priority_rules(triage: TicketTriage, text: str) -> TicketTriage:
 
 def triage_message(text: str, model: Any) -> TicketTriage:
     """Ask the model for one triage result, then apply the rules (R19)."""
-    raise NotImplementedError("triage_message is built in Task 5")
+    structured = model.with_structured_output(TicketTriage)
+    result = structured.invoke(
+        [
+            SystemMessage(content=_TRIAGE_INSTRUCTIONS),
+            HumanMessage(content=text),
+        ]
+    )
+    if isinstance(result, TicketTriage):
+        triage = result
+    else:
+        triage = TicketTriage.model_validate(result)
+    return apply_priority_rules(triage, text)
