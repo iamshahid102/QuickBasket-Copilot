@@ -176,6 +176,20 @@ def build_agent(
     tools = _build_tools(store)
     prompt = build_system_prompt(store)
     saver = checkpointer if checkpointer is not None else InMemorySaver()
+
+    def _refund_description(tool_call: dict[str, Any], state: Any, runtime: Any) -> str:
+        """Show staff the refund details and amount from the store (G8)."""
+        args = tool_call.get("args") or {}
+        order_id = args.get("order_id", "")
+        sku = args.get("sku", "")
+        reason = args.get("reason", "")
+        check = store.check_refund(order_id, sku, reason)
+        amount = check.get("amount", 0)
+        return (
+            "Refund waiting for approval\n"
+            f"  order: {order_id}   item: {sku}   reason: {reason}   amount: {amount}"
+        )
+
     middleware = [
         LogMiddleware(log_path),
         InputGuardMiddleware(store, log_path),
@@ -210,7 +224,10 @@ def build_agent(
         ToolErrorMiddleware(_on_tool_error),
         HumanInTheLoopMiddleware(
             interrupt_on={
-                "issue_refund": {"allowed_decisions": ["approve", "reject"]}
+                "issue_refund": {
+                    "allowed_decisions": ["approve", "reject"],
+                    "description": _refund_description,
+                }
             }
         ),
         ToolCallLimitMiddleware(
