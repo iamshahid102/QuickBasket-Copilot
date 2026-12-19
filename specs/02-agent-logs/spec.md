@@ -131,3 +131,5 @@ The client is not available, so these are open points. Each row says what we ass
 
 ## 8. Change log
 - v1 (2026-12-17): first version (Draft)
+- v2 (2026-12-19): R24-h test now approves the refund before checking the store refund, because Feature 3 adds staff approval for `issue_refund` (G8). No rule changed.
+- v3 (2026-12-19): L5-b, R24-j and R26-c scripts now approve the waiting refund too, for the same G8 reason. No rule changed.

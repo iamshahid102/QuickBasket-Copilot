@@ -43,13 +43,94 @@ def _print_tool_steps(update: dict[str, Any], write: Callable[[str], Any]) -> No
                 write(f"...using {name}\n")
 
 
+def _interrupt_requests(interrupts: Any) -> list[dict[str, Any]]:
+    """Read the waiting action requests from stream or invoke interrupts (G8)."""
+    requests: list[dict[str, Any]] = []
+    for interrupt in interrupts or []:
+        value = getattr(interrupt, "value", interrupt)
+        if isinstance(value, dict):
+            requests.extend(value.get("action_requests") or [])
+    return requests
+
+
+def _stream_run(
+    agent: Any,
+    run_input: Any,
+    config: dict[str, Any],
+    write: Callable[[str], Any],
+) -> tuple[str, list[dict[str, Any]]]:
+    """Run one turn, print tool steps, and return the reply and waits (R27, G8)."""
+    reply = ""
+    requests: list[dict[str, Any]] = []
+    for update in agent.stream(
+        run_input,
+        config=config,
+        stream_mode="updates",
+    ):
+        _print_tool_steps(update, write)
+        interrupts = update.get("__interrupt__")
+        if interrupts:
+            requests.extend(_interrupt_requests(interrupts))
+            continue
+        for data in update.values():
+            if not isinstance(data, dict):
+                continue
+            for message in data.get("messages", []) or []:
+                if getattr(message, "type", None) == "ai":
+                    message_text = _message_text(message)
+                    if message_text and not getattr(message, "tool_calls", None):
+                        reply = message_text
+    return reply, requests
+
+
+def _result_details(result: Any) -> tuple[str, list[dict[str, Any]]]:
+    """Read a resumed result's reply and any new waiting refund (G8)."""
+    if not isinstance(result, dict):
+        return "", []
+    requests = _interrupt_requests(result.get("__interrupt__"))
+    reply = ""
+    for message in reversed(result.get("messages", []) or []):
+        if getattr(message, "type", None) == "ai" and not getattr(message, "tool_calls", None):
+            text = _message_text(message)
+            if text and text.strip():
+                reply = text
+                break
+    return reply, requests
+
+
+def _show_refund(request: dict[str, Any], write: Callable[[str], Any]) -> None:
+    """Print the waiting refund details for staff (G8)."""
+    description = str(request.get("description") or "").strip()
+    if description:
+        write(f"{description}\n")
+        return
+    args = request.get("args") or {}
+    write("Refund waiting for approval\n")
+    write(
+        f"  order: {args.get('order_id', '')}   item: {args.get('sku', '')}   "
+        f"reason: {args.get('reason', '')}\n"
+    )
+
+
+def _ask_approval(read: Callable[[], str], write: Callable[[str], Any]) -> str:
+    """Ask until staff type approve or reject (G8)."""
+    while True:
+        write("Approve or reject? (approve / reject)\n")
+        raw = read()
+        choice = (raw or "").strip().lower()
+        if choice in {"approve", "reject"}:
+            return choice
+
+
 def chat_loop(
     agent: Any,
     read: Callable[[], str],
     write: Callable[[str], Any],
     log_path: str | Path = "logs/copilot.jsonl",
 ) -> None:
-    """Run the staff chat in the terminal (R26, R27)."""
+    """Run the staff chat in the terminal (R26, R27, G8)."""
+    from copilot.agent import resume_with_decision
+
     thread_id = str(uuid.uuid4())
     while True:
         raw = read()
@@ -67,21 +148,22 @@ def chat_loop(
             continue
 
         config = {"configurable": {"thread_id": thread_id}}
-        reply = ""
-        for update in agent.stream(
+        reply, requests = _stream_run(
+            agent,
             {"messages": [{"role": "user", "content": text}]},
-            config=config,
-            stream_mode="updates",
-        ):
-            _print_tool_steps(update, write)
-            for data in update.values():
-                if not isinstance(data, dict):
-                    continue
-                for message in data.get("messages", []) or []:
-                    if getattr(message, "type", None) == "ai":
-                        message_text = _message_text(message)
-                        if message_text and not getattr(message, "tool_calls", None):
-                            reply = message_text
+            config,
+            write,
+        )
+        while requests:
+            _show_refund(requests[0], write)
+            decision = _ask_approval(read, write)
+            reason = ""
+            if decision == "reject":
+                write("Reason: ")
+                raw_reason = read()
+                reason = (raw_reason or "").strip()
+            result = resume_with_decision(agent, config, decision, reason, str(log_path))
+            reply, requests = _result_details(result)
         if not reply.strip():
             reply = FALLBACK_REPLY
         write(f"{reply}\n")
