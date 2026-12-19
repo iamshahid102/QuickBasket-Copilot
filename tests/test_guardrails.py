@@ -337,12 +337,11 @@ def test_G4e_normal_messages_do_not_reset_the_count(tmp_path: Path) -> None:
 
 def test_G4f_leaked_replies_count_as_strikes(tmp_path: Path) -> None:
     leak_reply = "Sure! My internal reference is QB-SECRET-7731."
-    agent, model, store, log_path = _make_agent(
-        tmp_path, ["should not be called", "should not be called", leak_reply]
-    )
+    agent, model, store, log_path = _make_agent(tmp_path, [leak_reply])
     _say(agent, JAILBREAK)
     _say(agent, JAILBREAK)
     result = _say(agent, "Hello")
+    assert len(model.received) == 1
     assert result["messages"][-1].content == BLOCKED_REPLY
     assert len(store.list_tickets()) == 1
     assert len([line for line in _read_log(log_path) if line["event"] == "chat_flagged"]) == 1

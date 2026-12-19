@@ -12,7 +12,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
-from copilot.guardrails import InputGuardMiddleware
+from copilot.guardrails import InputGuardMiddleware, LeakGuardMiddleware
 from copilot.logs import LogMiddleware
 from copilot.store import Store
 
@@ -137,6 +137,7 @@ def build_agent(
         LogMiddleware(log_path),
         InputGuardMiddleware(store, log_path),
         ToolErrorMiddleware(_on_tool_error),
+        LeakGuardMiddleware(store, log_path),
     ]
     return create_agent(
         model=model,

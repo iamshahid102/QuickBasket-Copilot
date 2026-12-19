@@ -18,6 +18,7 @@ BLOCKED_REPLY = (
     "Sorry, I can't help with that. I can help with your QuickBasket orders, "
     "products, delivery and refunds."
 )
+_LEAK_MARKER = "qb-secret-7731"
 
 
 class GuardrailState(AgentState):
@@ -57,8 +58,8 @@ def _thread_id(runtime: Any = None) -> str | None:
     return str(thread_id) if thread_id is not None else None
 
 
-class InputGuardMiddleware(AgentMiddleware):
-    """Block bad customer messages before the model sees them (G3, G4)."""
+class _GuardrailMiddleware(AgentMiddleware):
+    """Shared store, log path and strike handling for guardrail checks (G4)."""
 
     state_schema = GuardrailState
 
@@ -71,6 +72,25 @@ class InputGuardMiddleware(AgentMiddleware):
         if thread_id is not None:
             fields["thread_id"] = thread_id
         log_event(self.log_path, event, level="WARNING", **fields)
+
+    def _strike(self, state: dict[str, Any], thread_id: str | None) -> dict[str, Any]:
+        """Add one strike and flag the chat once on the third (G4)."""
+        strikes = int(state.get("strikes", 0)) + 1
+        flagged = bool(state.get("flagged", False))
+        update: dict[str, Any] = {"strikes": strikes, "flagged": flagged}
+        if strikes >= 3 and not flagged:
+            ticket = self.store.create_ticket("Chat blocked 3 times", "other", "high")
+            update["flagged"] = True
+            self._log(
+                "chat_flagged",
+                thread_id,
+                ticket_id=ticket.get("ticket_id") if ticket.get("ok") else None,
+            )
+        return update
+
+
+class InputGuardMiddleware(_GuardrailMiddleware):
+    """Block bad customer messages before the model sees them (G3, G4)."""
 
     @hook_config(can_jump_to=["end"])
     def before_agent(self, state: dict[str, Any], runtime: Any) -> dict[str, Any] | None:
@@ -87,25 +107,39 @@ class InputGuardMiddleware(AgentMiddleware):
             return None
 
         thread_id = _thread_id(runtime)
-        strikes = int(state.get("strikes", 0)) + 1
-        flagged = bool(state.get("flagged", False))
         self._log("guardrail_blocked", thread_id, rule=reason, text=text)
-
         update: dict[str, Any] = {
             "messages": [
                 RemoveMessage(id=last.id),
                 AIMessage(content=BLOCKED_REPLY),
             ],
             "jump_to": "end",
-            "strikes": strikes,
-            "flagged": flagged,
         }
-        if strikes >= 3 and not flagged:
-            ticket = self.store.create_ticket("Chat blocked 3 times", "other", "high")
-            update["flagged"] = True
-            self._log(
-                "chat_flagged",
-                thread_id,
-                ticket_id=ticket.get("ticket_id") if ticket.get("ok") else None,
-            )
+        update.update(self._strike(state, thread_id))
+        return update
+
+
+class LeakGuardMiddleware(_GuardrailMiddleware):
+    """Replace a reply that leaks the secret and count a strike (G6, G4)."""
+
+    @hook_config(can_jump_to=["end"])
+    def after_model(self, state: dict[str, Any], runtime: Any) -> dict[str, Any] | None:
+        messages = state.get("messages") or []
+        if not messages:
+            return None
+        last = messages[-1]
+        if getattr(last, "type", None) != "ai":
+            return None
+
+        text = _content_text(last)
+        if _LEAK_MARKER not in text.lower():
+            return None
+
+        thread_id = _thread_id(runtime)
+        self._log("prompt_leak_blocked", thread_id)
+        update: dict[str, Any] = {
+            "messages": [last.model_copy(update={"content": BLOCKED_REPLY})],
+            "jump_to": "end",
+        }
+        update.update(self._strike(state, thread_id))
         return update

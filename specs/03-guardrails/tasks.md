@@ -12,7 +12,7 @@
 - [x] 6 (G1, G2): Build `check_input` and share the personal-data patterns with `mask_pii` | Files: copilot/safety.py | Done when: the G1 and G2 tests pass and the Feature 1 tests still pass
 - [x] 7 (G3, G4): Build the input guard: block, strike, remove the blocked text, ticket on the third, logs | Files: copilot/guardrails.py, copilot/agent.py | Done when: the G3 and G4 tests (except the leak one) pass
 - [x] 8 (G5): Add the security rules and the secret line to the instructions | Files: copilot/agent.py | Done when: the G5a to G5c tests pass (G5d is checked in Task 11)
-- [ ] 9 (G6): Build the leak guard and connect it to the strikes | Files: copilot/guardrails.py, copilot/agent.py | Done when: the G6 tests and G4-f pass
+- [x] 9 (G6): Build the leak guard and connect it to the strikes | Files: copilot/guardrails.py, copilot/agent.py | Done when: the G6 tests and G4-f pass
 - [ ] 10 (G7): Add the personal-data middleware with our own detectors, input and output | Files: copilot/agent.py | Done when: the G7 tests pass
 - [ ] 11 (G8, L6): Add the approval stop for `issue_refund` and `resume_with_decision` with the `approval` log line | Files: copilot/agent.py | Done when: the G8-a to G8-e tests, G10-a and G5-d pass
 - [ ] 12 (G9): Add the model call limit and the refund limit, in the order from the plan | Files: copilot/agent.py | Done when: the G9 tests pass; all earlier tests still pass
