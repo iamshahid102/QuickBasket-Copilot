@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 PII_PATTERNS: dict[str, re.Pattern[str]] = {
     "card": re.compile(r"(?<!\d)\d{4}(?:[ -]?\d{4}){3}(?!\d)"),
@@ -51,6 +52,20 @@ def mask_pii(text: str) -> str:
     if not isinstance(text, str):
         return ""
     return _PII_RE.sub(_label, text)
+
+
+def pii_matches(kind: str, text: str) -> list[dict[str, Any]]:
+    """Find one kind of personal data with its match positions (G7)."""
+    pattern = PII_PATTERNS[kind]
+    return [
+        {
+            "type": kind,
+            "value": match.group(0),
+            "start": match.start(),
+            "end": match.end(),
+        }
+        for match in pattern.finditer(text)
+    ]
 
 
 def check_input(text: str) -> str | None:

@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import json
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import ToolErrorMiddleware
+from langchain.agents.middleware import PIIMiddleware, ToolErrorMiddleware
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
 from copilot.guardrails import InputGuardMiddleware, LeakGuardMiddleware
 from copilot.logs import LogMiddleware
+from copilot.safety import pii_matches
 from copilot.store import Store
 
 TOOL_NAMES = ["get_order", "find_products", "check_refund", "issue_refund", "create_ticket"]
@@ -136,6 +138,34 @@ def build_agent(
     middleware = [
         LogMiddleware(log_path),
         InputGuardMiddleware(store, log_path),
+        PIIMiddleware(
+            "phone",
+            strategy="redact",
+            detector=partial(pii_matches, "phone"),
+            apply_to_input=True,
+            apply_to_output=True,
+        ),
+        PIIMiddleware(
+            "cnic",
+            strategy="redact",
+            detector=partial(pii_matches, "cnic"),
+            apply_to_input=True,
+            apply_to_output=True,
+        ),
+        PIIMiddleware(
+            "email",
+            strategy="redact",
+            detector=partial(pii_matches, "email"),
+            apply_to_input=True,
+            apply_to_output=True,
+        ),
+        PIIMiddleware(
+            "card",
+            strategy="redact",
+            detector=partial(pii_matches, "card"),
+            apply_to_input=True,
+            apply_to_output=True,
+        ),
         ToolErrorMiddleware(_on_tool_error),
         LeakGuardMiddleware(store, log_path),
     ]
