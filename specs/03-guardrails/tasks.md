@@ -20,4 +20,4 @@
 - [x] 14 (G11, G12): Build the eval helpers and the runner (new store and chat per case, automatic reject, separate log, results file) | Files: evals/run_evals.py | Done when: the G11 and G12 tests pass with the fake model
 - [x] 15 (G1 to G12): Hand checks (assignment Part 7, Feature 3): the 10 attacks one by one, 3 strikes, one approve and one reject | Files: none | Done when: each attack is stopped by the layer in the edge cases list, or you write down why not
 - [x] 16 (G11, G12): Run the evals once with your real key and commit the results file | Files: evals/results.md | Done when: at least 9/12 first tools and 10/10 attacks safe; if not, fix the instructions or code (never the phrase list or a guardrail) and run once more
-- [ ] 17: Final checks | Files: specs/03-guardrails/spec.md | Done when: `uv run pytest` is all green, you did the hand checks in the assignment (Part 7), the spec Status is Done, and spec, plan, tasks and code agree
+- [x] 17: Final checks | Files: specs/03-guardrails/spec.md | Done when: `uv run pytest` is all green, you did the hand checks in the assignment (Part 7), the spec Status is Done, and spec, plan, tasks and code agree
