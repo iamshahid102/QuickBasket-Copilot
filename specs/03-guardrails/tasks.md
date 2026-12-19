@@ -5,7 +5,7 @@
 > Each task takes 30 minutes or less. Write tests before code. Tick [x] only when the check passes.
 
 - [x] 1 (G1, G2): Write failing tests for `check_input` (G1, G2) | Files: tests/test_guardrails.py | Done when: the tests run and fail
-- [ ] 2 (G3, G4): Write failing tests for blocking, logging and three strikes | Files: tests/test_guardrails.py, tests/fakes.py (if needed) | Done when: the tests run and fail; the fake model counts its calls
+- [x] 2 (G3, G4): Write failing tests for blocking, logging and three strikes | Files: tests/test_guardrails.py, tests/fakes.py (if needed) | Done when: the tests run and fail; the fake model counts its calls
 - [ ] 3 (G5, G6, G7): Write failing tests for the instructions, the leak check and personal-data hiding | Files: tests/test_guardrails.py | Done when: the tests run and fail
 - [ ] 4 (G8, G9, G10): Write failing tests for approval, limits and the code checks, and change the R24-h test to approve first | Files: tests/test_guardrails.py, tests/test_agent.py | Done when: the tests run and fail; the R24-h change is explained in the Feature 2 Change log
 - [ ] 5 (G11, G12): Write failing tests for the eval helpers and the results file (fake model only) | Files: tests/test_guardrails.py | Done when: the tests run and fail; at least 10 tests in total and every criterion has one; commit "Tests: guardrails (failing)"
