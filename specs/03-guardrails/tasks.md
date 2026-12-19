@@ -10,7 +10,7 @@
 - [x] 4 (G8, G9, G10): Write failing tests for approval, limits and the code checks, and change the R24-h test to approve first | Files: tests/test_guardrails.py, tests/test_agent.py | Done when: the tests run and fail; the R24-h change is explained in the Feature 2 Change log
 - [x] 5 (G11, G12): Write failing tests for the eval helpers and the results file (fake model only) | Files: tests/test_guardrails.py | Done when: the tests run and fail; at least 10 tests in total and every criterion has one; commit "Tests: guardrails (failing)"
 - [x] 6 (G1, G2): Build `check_input` and share the personal-data patterns with `mask_pii` | Files: copilot/safety.py | Done when: the G1 and G2 tests pass and the Feature 1 tests still pass
-- [ ] 7 (G3, G4): Build the input guard: block, strike, remove the blocked text, ticket on the third, logs | Files: copilot/guardrails.py, copilot/agent.py | Done when: the G3 and G4 tests (except the leak one) pass
+- [x] 7 (G3, G4): Build the input guard: block, strike, remove the blocked text, ticket on the third, logs | Files: copilot/guardrails.py, copilot/agent.py | Done when: the G3 and G4 tests (except the leak one) pass
 - [ ] 8 (G5): Add the security rules and the secret line to the instructions | Files: copilot/agent.py | Done when: the G5 tests pass
 - [ ] 9 (G6): Build the leak guard and connect it to the strikes | Files: copilot/guardrails.py, copilot/agent.py | Done when: the G6 tests and G4-f pass
 - [ ] 10 (G7): Add the personal-data middleware with our own detectors, input and output | Files: copilot/agent.py | Done when: the G7 tests pass

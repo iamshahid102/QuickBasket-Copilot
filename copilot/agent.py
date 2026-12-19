@@ -12,6 +12,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
+from copilot.guardrails import InputGuardMiddleware
 from copilot.logs import LogMiddleware
 from copilot.store import Store
 
@@ -125,7 +126,11 @@ def build_agent(
     tools = _build_tools(store)
     prompt = build_system_prompt(store)
     saver = checkpointer if checkpointer is not None else InMemorySaver()
-    middleware = [LogMiddleware(log_path), ToolErrorMiddleware(_on_tool_error)]
+    middleware = [
+        LogMiddleware(log_path),
+        InputGuardMiddleware(store, log_path),
+        ToolErrorMiddleware(_on_tool_error),
+    ]
     return create_agent(
         model=model,
         tools=tools,
