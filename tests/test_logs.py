@@ -42,11 +42,16 @@ def _chat(tmp_path: Path, replies: list, messages: list[str], thread_id: str = "
     log_path = tmp_path / "copilot.jsonl"
     agent = build_agent(model=model, store=store, log_path=str(log_path))
     result = None
+    config = {"configurable": {"thread_id": thread_id}}
     for text in messages:
         result = agent.invoke(
             {"messages": [{"role": "user", "content": text}]},
-            config={"configurable": {"thread_id": thread_id}},
+            config=config,
         )
+        while result.get("__interrupt__"):
+            from copilot.agent import resume_with_decision
+
+            result = resume_with_decision(agent, config, "approve", "", str(log_path))
     return result, model, store, log_path
 
 

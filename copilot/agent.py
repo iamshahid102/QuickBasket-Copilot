@@ -8,13 +8,18 @@ from pathlib import Path
 from typing import Any
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import PIIMiddleware, ToolErrorMiddleware
+from langchain.agents.middleware import (
+    HumanInTheLoopMiddleware,
+    PIIMiddleware,
+    ToolErrorMiddleware,
+)
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 
 from copilot.guardrails import InputGuardMiddleware, LeakGuardMiddleware
-from copilot.logs import LogMiddleware
+from copilot.logs import LogMiddleware, log_event
 from copilot.safety import pii_matches
 from copilot.store import Store
 
@@ -125,6 +130,40 @@ def _on_tool_error(exc: Exception, request: Any) -> str:
     return f"Tool {tool_name} failed with {type(exc).__name__}."
 
 
+def resume_with_decision(
+    agent: Any,
+    config: dict[str, Any],
+    decision: str,
+    reason: str = "",
+    log_path: str | Path = "logs/copilot.jsonl",
+) -> Any:
+    """Resume a waiting refund with staff's approve or reject decision (G8, L6)."""
+    if decision not in {"approve", "reject"}:
+        raise ValueError("decision must be approve or reject")
+    clean_reason = (reason or "").strip()
+    if decision == "reject" and not clean_reason:
+        clean_reason = "No reason given"
+
+    response: dict[str, Any] = {"type": decision}
+    if decision == "reject":
+        response["message"] = clean_reason
+
+    fields: dict[str, Any] = {
+        "tool": "issue_refund",
+        "decision": decision,
+        "reason": clean_reason,
+    }
+    thread_id = ((config or {}).get("configurable") or {}).get("thread_id")
+    if thread_id is not None:
+        fields["thread_id"] = thread_id
+    log_event(log_path, "approval", level="INFO", **fields)
+
+    return agent.invoke(
+        Command(resume={"decisions": [response]}),
+        config=config,
+    )
+
+
 def build_agent(
     model: BaseChatModel,
     store: Store,
@@ -167,6 +206,11 @@ def build_agent(
             apply_to_output=True,
         ),
         ToolErrorMiddleware(_on_tool_error),
+        HumanInTheLoopMiddleware(
+            interrupt_on={
+                "issue_refund": {"allowed_decisions": ["approve", "reject"]}
+            }
+        ),
         LeakGuardMiddleware(store, log_path),
     ]
     return create_agent(

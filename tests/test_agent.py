@@ -256,6 +256,16 @@ def test_R24j_tool_results_are_text(tmp_path: Path) -> None:
         ],
     )
     result = _say(agent, "Use all five tools.")
+    assert result.get("__interrupt__")
+    from copilot.agent import resume_with_decision
+
+    result = resume_with_decision(
+        agent,
+        {"configurable": {"thread_id": "chat-1"}},
+        "approve",
+        "",
+        str(log_path),
+    )
 
     tool_messages = [message for message in result["messages"] if message.type == "tool"]
     assert len(tool_messages) == 5
@@ -364,7 +374,17 @@ def test_R26c_two_agents_share_nothing(tmp_path: Path) -> None:
         log_name="a.jsonl",
     )
     _say(agent_a, "Please make a ticket.", "same-chat")
-    _say(agent_a, "Please refund the milk.", "same-chat")
+    waiting = _say(agent_a, "Please refund the milk.", "same-chat")
+    assert waiting.get("__interrupt__")
+    from copilot.agent import resume_with_decision
+
+    resume_with_decision(
+        agent_a,
+        {"configurable": {"thread_id": "same-chat"}},
+        "approve",
+        "",
+        str(log_a),
+    )
 
     agent_b, model_b, store_b, log_b = _make_agent(tmp_path, ["Hello from B."], log_name="b.jsonl")
     _say(agent_b, "Hello B.", "same-chat")
