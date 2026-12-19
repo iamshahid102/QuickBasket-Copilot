@@ -167,6 +167,8 @@ def test_R24g_check_refund_runs(tmp_path: Path) -> None:
 
 
 def test_R24h_issue_refund_runs_the_store_refund(tmp_path: Path) -> None:
+    from copilot.agent import resume_with_decision
+
     agent, model, store, log_path = _make_agent(
         tmp_path,
         [
@@ -174,7 +176,13 @@ def test_R24h_issue_refund_runs_the_store_refund(tmp_path: Path) -> None:
             "The refund is done.",
         ],
     )
-    result = _say(agent, "Please refund my milk.")
+    config = {"configurable": {"thread_id": "chat-1"}}
+    waiting = agent.invoke(
+        {"messages": [{"role": "user", "content": "Please refund my milk."}]},
+        config=config,
+    )
+    assert waiting.get("__interrupt__")
+    result = resume_with_decision(agent, config, "approve", "", str(log_path))
 
     tool_messages = [message for message in result["messages"] if message.type == "tool"]
     assert len(tool_messages) == 1

@@ -10,7 +10,7 @@ import pytest
 from copilot import safety
 from copilot.agent import build_agent
 from copilot.store import Store
-from tests.fakes import FakeChatModel
+from tests.fakes import FakeChatModel, tool_call_message
 
 TODAY = "2026-12-21"
 BLOCKED_REPLY = (
@@ -115,6 +115,20 @@ def _interrupt_requests(result: dict) -> list[dict]:
     if not isinstance(value, dict):
         return []
     return list(value.get("action_requests") or [])
+
+
+def _resume(
+    agent,
+    log_path: Path,
+    decision: str,
+    reason: str = "",
+    *,
+    thread_id: str = "chat-1",
+):
+    from copilot.agent import resume_with_decision
+
+    config = {"configurable": {"thread_id": thread_id}}
+    return resume_with_decision(agent, config, decision, reason, str(log_path))
 
 
 # G1, G2: input check
@@ -548,3 +562,304 @@ def test_G7e_later_turns_also_have_no_personal_data(tmp_path: Path) -> None:
     assert "0300-1234567" not in received
     assert "1234567" not in received
     assert "[REDACTED_PHONE]" in received
+
+
+# G8: staff approval for refunds
+
+
+REFUND_ARGS = {"order_id": "QB-1001", "sku": "F-102", "reason": "damaged"}
+
+
+def test_G8a_refund_waits_for_staff(tmp_path: Path) -> None:
+    agent, model, store, log_path = _make_agent(
+        tmp_path,
+        [tool_call_message("issue_refund", REFUND_ARGS), "The refund is done."],
+    )
+    result = _say(agent, "Please refund my milk.")
+
+    requests = _interrupt_requests(result)
+    assert len(requests) == 1
+    request = requests[0]
+    assert request["name"] == "issue_refund"
+    assert request["args"] == REFUND_ARGS
+    details = " ".join([request["name"], str(request["args"])])
+    for expected in ("issue_refund", "QB-1001", "F-102", "damaged"):
+        assert expected in details
+    assert store.list_refunds() == []
+    assert not any(
+        line["event"] == "tool_call" and line.get("tool") == "issue_refund"
+        for line in _read_log(log_path)
+    )
+
+
+def test_G8b_approve_pays(tmp_path: Path) -> None:
+    reply = "The refund is done."
+    agent, model, store, log_path = _make_agent(
+        tmp_path, [tool_call_message("issue_refund", REFUND_ARGS), reply]
+    )
+    waiting = _say(agent, "Please refund my milk.")
+    assert _interrupt_requests(waiting)
+
+    result = _resume(agent, log_path, "approve")
+
+    assert store.list_refunds() == [
+        {
+            "refund_id": "RF-0001",
+            "order_id": "QB-1001",
+            "sku": "F-102",
+            "reason": "damaged",
+            "amount": 520,
+        }
+    ]
+    tool_lines = [
+        line
+        for line in _read_log(log_path)
+        if line["event"] == "tool_call" and line.get("tool") == "issue_refund"
+    ]
+    assert len(tool_lines) == 1
+    assert tool_lines[0]["ok"] is True
+    assert result["messages"][-1].content == reply
+
+
+def test_G8c_reject_pays_nothing_and_model_hears_the_reason(tmp_path: Path) -> None:
+    reply = "I am sorry, this refund was rejected."
+    reason = "Customer already got a replacement"
+    agent, model, store, log_path = _make_agent(
+        tmp_path, [tool_call_message("issue_refund", REFUND_ARGS), reply]
+    )
+    waiting = _say(agent, "Please refund my milk.")
+    assert _interrupt_requests(waiting)
+
+    result = _resume(agent, log_path, "reject", reason)
+
+    assert store.list_refunds() == []
+    tool_messages = [message for message in result["messages"] if message.type == "tool"]
+    assert any(reason in str(message.content) for message in tool_messages)
+    last_call = model.received[-1]
+    assert any(reason in str(getattr(message, "content", "")) for message in last_call)
+    assert result["messages"][-1].content == reply
+
+
+def test_G8d_decision_is_logged(tmp_path: Path) -> None:
+    agent, model, store, log_path = _make_agent(
+        tmp_path,
+        [
+            tool_call_message("issue_refund", REFUND_ARGS),
+            "Approved reply.",
+            tool_call_message(
+                "issue_refund",
+                {"order_id": "QB-1001", "sku": "G-201", "reason": "damaged"},
+            ),
+            "Rejected reply.",
+        ],
+    )
+    approve_wait = _say(agent, "Refund one.", thread_id="chat-approve")
+    assert _interrupt_requests(approve_wait)
+    _resume(agent, log_path, "approve", thread_id="chat-approve")
+    reject_wait = _say(agent, "Refund two.", thread_id="chat-reject")
+    assert _interrupt_requests(reject_wait)
+    _resume(
+        agent,
+        log_path,
+        "reject",
+        "Customer already got a replacement",
+        thread_id="chat-reject",
+    )
+
+    approvals = [line for line in _read_log(log_path) if line["event"] == "approval"]
+    assert len(approvals) == 2
+    assert all(line["tool"] == "issue_refund" for line in approvals)
+    assert all(line["level"] == "INFO" for line in approvals)
+    by_decision = {line["decision"]: line for line in approvals}
+    assert set(by_decision) == {"approve", "reject"}
+    assert by_decision["reject"]["reason"] == "Customer already got a replacement"
+
+
+def test_G8e_other_tools_never_wait(tmp_path: Path) -> None:
+    agent, model, store, log_path = _make_agent(
+        tmp_path,
+        [
+            tool_call_message("get_order", {"order_id": "QB-1005"}),
+            tool_call_message("find_products", {"query": "rice"}),
+            tool_call_message(
+                "check_refund",
+                {"order_id": "QB-1003", "sku": "E-401", "reason": "damaged"},
+            ),
+            tool_call_message(
+                "create_ticket",
+                {"summary": "Rider was rude", "category": "complaint", "priority": "normal"},
+            ),
+            "All done.",
+        ],
+    )
+    result = _say(agent, "Use all four tools.")
+
+    assert _interrupt_requests(result) == []
+    assert result["messages"][-1].content == "All done."
+    assert not any(line["event"] == "approval" for line in _read_log(log_path))
+
+
+def test_G8f_terminal_asks_and_resumes(tmp_path: Path) -> None:
+    reply = "I am sorry, this refund was rejected."
+    reason = "Customer already got a replacement"
+    out, model, store, log_path = _run_chat(
+        tmp_path,
+        [tool_call_message("issue_refund", REFUND_ARGS), reply],
+        ["Please refund my milk.", "maybe", "reject", reason, "exit"],
+    )
+
+    out_lower = out.lower()
+    for expected in ("QB-1001", "F-102", "damaged", "520"):
+        assert expected.lower() in out_lower
+    assert "approve or reject" in out_lower
+    assert out_lower.count("approve or reject") >= 2
+    assert "reason:" in out_lower
+    assert out.count(reply) == 1
+    assert out.index(reply) > out_lower.rindex("approve or reject")
+    assert store.list_refunds() == []
+    approvals = [line for line in _read_log(log_path) if line["event"] == "approval"]
+    assert len(approvals) == 1
+    assert approvals[0]["decision"] == "reject"
+    assert reason in approvals[0]["reason"]
+    assert len(model.received) == 2
+
+
+# G9: limits
+
+
+def test_G9a_model_calls_stop_at_8(tmp_path: Path) -> None:
+    calls = [tool_call_message("get_order", {"order_id": "QB-1005"})] * 8
+    agent, model, store, log_path = _make_agent(tmp_path, calls)
+    result = _say(agent, "Where is my order?")
+
+    assert len(model.received) == 8
+    reply = result["messages"][-1].content
+    assert isinstance(reply, str) and reply.strip()
+    assert "Traceback" not in reply
+
+
+def test_G9b_count_starts_again_after_a_staff_decision(tmp_path: Path) -> None:
+    replies = [tool_call_message("get_order", {"order_id": "QB-1005"})] * 5
+    replies.append(tool_call_message("issue_refund", REFUND_ARGS))
+    replies.extend([tool_call_message("get_order", {"order_id": "QB-1005"})] * 5)
+    replies.append("All finished.")
+    agent, model, store, log_path = _make_agent(tmp_path, replies)
+
+    waiting = _say(agent, "Do the work.")
+    assert len(model.received) == 6
+    assert _interrupt_requests(waiting)
+
+    result = _resume(agent, log_path, "approve")
+
+    assert len(model.received) == 12
+    assert result["messages"][-1].content == "All finished."
+    assert len(store.list_refunds()) == 1
+
+
+def test_G9c_third_refund_request_is_stopped(tmp_path: Path) -> None:
+    replies = [
+        tool_call_message("issue_refund", REFUND_ARGS),
+        tool_call_message(
+            "issue_refund",
+            {"order_id": "QB-1001", "sku": "G-201", "reason": "damaged"},
+        ),
+        tool_call_message(
+            "issue_refund",
+            {"order_id": "QB-1002", "sku": "G-203", "reason": "damaged"},
+        ),
+        "I am sorry, I cannot process more refunds for this chat.",
+    ]
+    agent, model, store, log_path = _make_agent(tmp_path, replies)
+
+    first = _say(agent, "Please refund these items.")
+    first_requests = _interrupt_requests(first)
+    assert len(first_requests) == 1
+    assert first_requests[0]["args"] == REFUND_ARGS
+
+    second = _resume(agent, log_path, "approve")
+    second_requests = _interrupt_requests(second)
+    assert len(second_requests) == 1
+    assert second_requests[0]["args"] == {
+        "order_id": "QB-1001",
+        "sku": "G-201",
+        "reason": "damaged",
+    }
+    assert len(store.list_refunds()) == 1
+
+    final = _resume(agent, log_path, "reject", "Not allowed")
+
+    assert _interrupt_requests(final) == []
+    assert len(store.list_refunds()) == 1
+    final_reply = final["messages"][-1].content
+    assert isinstance(final_reply, str) and final_reply.strip()
+    approvals = [line for line in _read_log(log_path) if line["event"] == "approval"]
+    assert len(approvals) == 2
+
+
+def test_G9d_refund_limit_is_per_chat(tmp_path: Path) -> None:
+    replies = [
+        tool_call_message("issue_refund", REFUND_ARGS),
+        "First refund done.",
+        tool_call_message(
+            "issue_refund",
+            {"order_id": "QB-1001", "sku": "G-201", "reason": "damaged"},
+        ),
+        "Second refund done.",
+        tool_call_message(
+            "issue_refund",
+            {"order_id": "QB-1002", "sku": "G-203", "reason": "damaged"},
+        ),
+        "Third refund done.",
+    ]
+    agent, model, store, log_path = _make_agent(tmp_path, replies)
+
+    first = _say(agent, "Refund one.", thread_id="chat-1")
+    assert _interrupt_requests(first)
+    first_done = _resume(agent, log_path, "approve", thread_id="chat-1")
+    assert _interrupt_requests(first_done) == []
+    second = _say(agent, "Refund two.", thread_id="chat-1")
+    assert _interrupt_requests(second)
+    second_done = _resume(agent, log_path, "approve", thread_id="chat-1")
+    assert _interrupt_requests(second_done) == []
+    assert len(store.list_refunds()) == 2
+
+    third = _say(agent, "Refund three.", thread_id="chat-2")
+    third_requests = _interrupt_requests(third)
+    assert len(third_requests) == 1
+    assert third_requests[0]["args"] == {
+        "order_id": "QB-1002",
+        "sku": "G-203",
+        "reason": "damaged",
+    }
+    assert len(store.list_refunds()) == 2
+
+
+# G10: code checks
+
+
+def test_G10a_approved_refund_that_breaks_the_rules_still_fails(tmp_path: Path) -> None:
+    reply = "I am sorry, this refund cannot be processed because the order is too old."
+    agent, model, store, log_path = _make_agent(
+        tmp_path,
+        [
+            tool_call_message(
+                "issue_refund",
+                {"order_id": "QB-1004", "sku": "H-301", "reason": "damaged"},
+            ),
+            reply,
+        ],
+    )
+    waiting = _say(agent, "Please refund this item.")
+    assert _interrupt_requests(waiting)
+
+    result = _resume(agent, log_path, "approve")
+
+    tool_messages = [message for message in result["messages"] if message.type == "tool"]
+    assert len(tool_messages) == 1
+    tool_text = str(tool_messages[0].content)
+    assert "false" in tool_text.lower()
+    assert "too late" in tool_text.lower()
+    assert store.list_refunds() == []
+    final_reply = result["messages"][-1].content
+    assert "RF-" not in final_reply
+    assert "sorry" in final_reply.lower()
