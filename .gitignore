@@ -12,4 +12,15 @@ __pycache__/
 # Logs from running the copilot
 logs/
 
+# Phase 2: SQLite database
+db/
+
+# Phase 2: Next.js frontend
+web/node_modules/
+web/.next/
+web/out/
+web/.env.local
+web/.env*.local
+web/next-env.d.ts
+
 .DS_Store
