@@ -111,7 +111,7 @@ Each criterion becomes one test, named with its ID. Day numbers count from the d
 ## 6. Not included
 - Input checks, three strikes, leak check, personal-data hiding in messages, approval, limits (Feature 3)
 - The eval runner and `evals/results.md` (Feature 3)
-- Ticket triage and any web or API front end (bonus)
+- Ticket triage and any web or API front end (Phase 1 only; Phase 2 adds triage as mandatory for customer tickets, the FastAPI backend and the Next.js web chat: see `specs/04-triage`, `specs/05-customer-agent`, `specs/06-tickets`, `specs/07-web-chat`)
 - Saving chats after the program closes (memory lives in the program)
 - Printing the reply word by word
 
@@ -133,3 +133,4 @@ The client is not available, so these are open points. Each row says what we ass
 - v1 (2026-12-17): first version (Draft)
 - v2 (2026-12-19): R24-h test now approves the refund before checking the store refund, because Feature 3 adds staff approval for `issue_refund` (G8). No rule changed.
 - v3 (2026-12-19): L5-b, R24-j and R26-c scripts now approve the waiting refund too, for the same G8 reason. No rule changed.
+- v4 (2026-12-22): Phase 2 merged note: the staff chat and its logs keep working unchanged (X1). Customer assistant log lines also have `customer_id` (A12, `specs/05-customer-agent/spec.md`).

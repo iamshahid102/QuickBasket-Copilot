@@ -156,7 +156,7 @@ Each criterion becomes one test, named with its ID. Day numbers count from the d
 
 ## 6. Not included
 - AI, tools, chat, logs and guardrails (Features 2 and 3)
-- Saving tickets and refunds after the program closes (they live in memory)
+- Saving tickets and refunds after the program closes (Phase 1 only: they live in memory. Phase 2 X3 changes this: with `db_path` given, `Store` saves refunds and tickets in SQLite; see `specs/06-tickets/spec.md`)
 - Real payments, partial refunds, refunding the delivery fee, cancelling orders (staff do that after a ticket)
 - Searching customers by name or phone
 - Changing the data files (they are given and read-only)
@@ -175,3 +175,4 @@ The client is not available, so these are open points. Each row says what we ass
 
 ## 8. Change log
 - v1 (2026-12-17): first version (Draft)
+- v2 (2026-12-22): Phase 2 merged note: X3 adds the optional `db_path` SQLite saving to `Store`; R1 to R18 stay the same. See `specs/06-tickets/spec.md`.

@@ -1,6 +1,6 @@
-# Spec: Ticket triage (bonus)
+# Spec: Ticket triage
 
-- Feature: 04 Ticket triage, bonus (R19 to R23)
+- Feature: 04 Ticket triage (R19 to R23; Phase 1 bonus, mandatory for customer tickets in Phase 2 by X4)
 - Status: Done
 <!-- Draft = being written. Checked = you checked it against the brief. Done = merged. -->
 
@@ -61,7 +61,7 @@ Each criterion becomes one test, named with its ID. Day numbers count from the d
 
 ## 6. Not included
 - Saving triage results or creating tickets from them automatically
-- Using triage inside the chat agent
+- Using triage inside the Phase 1 staff chat agent (Phase 2 X4/T6 uses `triage_message` for every new customer ticket; see `specs/06-tickets/spec.md`)
 - Changing the safety or legal word lists
 - Triage in a web page or API (other bonus features)
 
@@ -78,3 +78,4 @@ The client is not available, so these are open points. Each row says what we ass
 - v1 (2026-12-17): first version (Draft)
 - v2 (2026-12-19): checked against the brief and technical rules; Status Checked.
 - v3 (2026-12-19): Status Done after final checks: tests green, hand checks done and triage eval target met.
+- v4 (2026-12-22): Phase 2 merged note: X4 makes triage mandatory for every new customer ticket (T6, `specs/06-tickets/spec.md`). R19 to R23 and the triage command stay the same.
