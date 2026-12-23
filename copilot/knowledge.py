@@ -175,7 +175,12 @@ def build_index(
 
     _ensure_index(client, index, dimension)
     index_object = client.Index(index)
-    index_object.delete(delete_all=True, namespace=namespace)
+    try:
+        index_object.delete(delete_all=True, namespace=namespace)
+    except Exception as exc:
+        # Pinecone returns 404 "Namespace not found" on a new, empty namespace.
+        if "namespace not found" not in str(exc).lower():
+            raise
 
     records = [
         {
