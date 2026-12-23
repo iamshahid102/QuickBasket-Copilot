@@ -1,4 +1,4 @@
-"""Help center knowledge base: load help pages and split them into chunks (K1, K2)."""
+"""Help center knowledge base: pages, chunks, Pinecone index and search (K1-K8)."""
 
 from __future__ import annotations
 
@@ -198,3 +198,83 @@ def build_index(
         )
 
     return {"pages": len(pages), "chunks": len(chunks)}
+
+
+def _field(value: object, name: str, default: object = None) -> object:
+    """Read one field from a dict-like or attribute-based response object."""
+    if isinstance(value, dict):
+        return value.get(name, default)
+    return getattr(value, name, default)
+
+
+class HelpSearch:
+    """Search the Pinecone help index and return the best 3 chunks (K3, K4, K6-K8)."""
+
+    def __init__(
+        self,
+        client: object,
+        embeddings: object,
+        index: str = "quickbasket-help",
+        namespace: str = "quickbasket_help",
+        min_score: float = 0.6,
+    ) -> None:
+        self.client = client
+        self.embeddings = embeddings
+        self.index = index
+        self.namespace = namespace
+        self.min_score = float(min_score)
+
+    def search(self, query: str) -> dict[str, object]:
+        """Return up to 3 matching chunks or a clear not-found/error result."""
+        if query is None or not str(query).strip():
+            return {"found": False, "results": [], "error": None}
+
+        try:
+            if hasattr(self.client, "has_index") and not self.client.has_index(
+                self.index
+            ):
+                raise RuntimeError(f"Pinecone index '{self.index}' does not exist.")
+
+            index_object = self.client.Index(self.index)
+            stats = index_object.describe_index_stats()
+            namespaces = _field(stats, "namespaces", None)
+            if isinstance(namespaces, dict) and self.namespace not in namespaces:
+                raise RuntimeError(
+                    f"Pinecone namespace '{self.namespace}' does not exist."
+                )
+
+            vector = self.embeddings.embed_query(query)
+            response = index_object.query(
+                vector=vector,
+                top_k=3,
+                namespace=self.namespace,
+                include_metadata=True,
+            )
+            matches = _field(response, "matches", []) or []
+            ordered = sorted(
+                matches,
+                key=lambda match: float(_field(match, "score", 0.0) or 0.0),
+                reverse=True,
+            )[:3]
+
+            results: list[dict[str, object]] = []
+            for match in ordered:
+                score = float(_field(match, "score", 0.0) or 0.0)
+                if score < self.min_score:
+                    continue
+                metadata = _field(match, "metadata", {}) or {}
+                results.append(
+                    {
+                        "text": str(_field(metadata, "text", "") or ""),
+                        "source": str(_field(metadata, "source", "") or ""),
+                        "file": str(_field(metadata, "file", "") or ""),
+                        "score": score,
+                    }
+                )
+            return {"found": bool(results), "results": results, "error": None}
+        except Exception:
+            return {
+                "found": False,
+                "results": [],
+                "error": "The help center cannot be reached right now. Please try again later.",
+            }
