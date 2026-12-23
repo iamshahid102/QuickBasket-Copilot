@@ -323,3 +323,61 @@ class FakePinecone:
 def fake_pinecone() -> FakePinecone:
     """Return an in-memory fake Pinecone client with no network calls."""
     return FakePinecone()
+
+
+class FakeDesk:
+    """In-memory stand-in for the customer ticket desk used by Feature 5 tests."""
+
+    def __init__(self) -> None:
+        self.tickets: list[dict[str, Any]] = []
+        self._next_number = 0
+
+    def create(
+        self,
+        customer_id: str,
+        reason: str,
+        summary: str,
+        category: str = "other",
+        priority: str | None = None,
+        order_id: str | None = None,
+        chat_summary: str = "",
+        refund: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Create and remember one fake ticket."""
+        self._next_number += 1
+        ticket_id = f"T-{self._next_number:04d}"
+        self.tickets.append(
+            {
+                "ticket_id": ticket_id,
+                "customer_id": customer_id,
+                "reason": reason,
+                "summary": summary,
+                "category": category,
+                "priority": priority or "normal",
+                "order_id": order_id,
+                "status": "open",
+                "staff_reply": "",
+                "chat_summary": chat_summary,
+                "refund": refund,
+            }
+        )
+        return {
+            "ok": True,
+            "ticket_id": ticket_id,
+            "status": "open",
+            "existing": False,
+        }
+
+    def for_customer(self, customer_id: str) -> list[dict[str, Any]]:
+        """Return tickets for one customer in the T10 shape."""
+        return [
+            {
+                "ticket_id": ticket["ticket_id"],
+                "status": ticket["status"],
+                "summary": ticket["summary"],
+                "order_id": ticket["order_id"],
+                "staff_reply": ticket["staff_reply"],
+            }
+            for ticket in self.tickets
+            if ticket["customer_id"] == customer_id
+        ]
