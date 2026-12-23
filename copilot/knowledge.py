@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import re
+import uuid
 from pathlib import Path
 
 from langchain_core.documents import Document
+from pinecone import ServerlessSpec
 
 _TITLE_RE = re.compile(r"^#\s+(.+?)\s*$")
 _SECTION_RE = re.compile(r"^##\s+(.+?)\s*$")
@@ -128,3 +130,71 @@ def split_pages(pages: list[Document], max_chars: int = 800) -> list[Document]:
                 )
 
     return chunks
+
+
+def _ensure_index(client: object, index_name: str, dimension: int) -> None:
+    """Create the index if missing, or stop clearly on a wrong dimension/metric."""
+    if not client.has_index(index_name):
+        client.create_index(
+            name=index_name,
+            dimension=dimension,
+            metric="cosine",
+            spec=ServerlessSpec(cloud="aws", region="us-east-1"),
+        )
+        return
+
+    model = client.describe_index(index_name)
+    existing_dimension = getattr(model, "dimension", None)
+    if existing_dimension is not None and int(existing_dimension) != dimension:
+        raise RuntimeError(
+            f"Pinecone index '{index_name}' has dimension {existing_dimension}, "
+            f"but the embeddings have dimension {dimension}. "
+            "Delete or recreate the index with EMBEDDING_DIM and cosine metric."
+        )
+    existing_metric = getattr(model, "metric", None)
+    if existing_metric is not None and str(existing_metric).lower() != "cosine":
+        raise RuntimeError(
+            f"Pinecone index '{index_name}' uses metric {existing_metric}, "
+            "but the help search needs cosine metric. Recreate the index."
+        )
+
+
+def build_index(
+    client: object,
+    embeddings: object,
+    index: str = "quickbasket-help",
+    namespace: str = "quickbasket_help",
+    folder: str | Path = "data/help",
+) -> dict[str, int]:
+    """Rebuild the Pinecone help index and return pages and chunks counts (K3-K5)."""
+    pages = load_help_pages(folder)
+    chunks = split_pages(pages)
+    texts = [chunk.page_content for chunk in chunks]
+    vectors = embeddings.embed_documents(texts) if texts else []
+    dimension = len(vectors[0]) if vectors else len(embeddings.embed_query("QuickBasket"))
+
+    _ensure_index(client, index, dimension)
+    index_object = client.Index(index)
+    index_object.delete(delete_all=True, namespace=namespace)
+
+    records = [
+        {
+            "id": str(uuid.uuid4()),
+            "values": values,
+            "metadata": {
+                "file": chunk.metadata["file"],
+                "title": chunk.metadata["title"],
+                "heading": chunk.metadata["heading"],
+                "source": chunk.metadata["source"],
+                "text": chunk.page_content,
+            },
+        }
+        for chunk, values in zip(chunks, vectors)
+    ]
+    for start in range(0, len(records), 100):
+        index_object.upsert(
+            vectors=records[start : start + 100],
+            namespace=namespace,
+        )
+
+    return {"pages": len(pages), "chunks": len(chunks)}
