@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 import pytest
 
 from copilot.store import Store
+from tests.fakes import FakeChatModel
 
 TODAY = "2026-12-21"
 TICKET_KEYS = {
@@ -45,6 +47,34 @@ def _make_ticket(desk: Any, customer_id: str = "C-101") -> str:
     result = desk.create(customer_id, "not_found", "Test ticket")
     assert result["ok"] is True
     return result["ticket_id"]
+
+
+def _triage_reply(**overrides: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "category": "other",
+        "priority": "normal",
+        "language": "english",
+        "order_id": None,
+        "summary": "Triage summary",
+        "needs_human": True,
+    }
+    data.update(overrides)
+    return data
+
+
+def _create_with_triage(
+    desk: Any, model: Any, **kwargs: Any
+) -> dict[str, Any]:
+    return _tickets().create_with_triage(desk=desk, model=model, **kwargs)
+
+
+def _read_logs(path: Path) -> list[dict[str, Any]]:
+    assert path.is_file(), f"log file missing: {path}"
+    return [
+        json.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
 
 
 # --- SQLite saving (T1, X3) ---
@@ -374,3 +404,374 @@ def test_T3_blocked_moves_and_unknown() -> None:
     assert unknown.get("T-9999") is None
     assert unknown.for_customer("C-101") == []
     assert _make_ticket(unknown) == "T-0001"
+
+
+# --- Handover rules (T4, T5) ---
+
+
+def test_T4_reasons_defaults_and_higher_priority() -> None:
+    tickets = _tickets()
+    assert tickets.REASONS == {
+        "not_found": "normal",
+        "asked_for_human": "normal",
+        "refund_review": "high",
+        "safety": "urgent",
+        "legal": "high",
+        "chat_flagged": "high",
+        "tool_error": "normal",
+    }
+
+    desk = _desk()
+    for reason, priority in tickets.REASONS.items():
+        created = desk.create("C-101", reason, f"Default priority {reason}")
+        assert created["ok"] is True
+        ticket = desk.get(created["ticket_id"])
+        assert ticket is not None
+        assert ticket["reason"] == reason
+        assert ticket["priority"] == priority
+
+    lower = _desk()
+    safety = lower.create("C-101", "safety", "Kettle smoke", priority="low")
+    assert safety["ok"] is True
+    assert lower.get(safety["ticket_id"])["priority"] == "urgent"
+
+    urgent = _desk()
+    refund = urgent.create(
+        "C-103", "refund_review", "Kettle not working", priority="urgent"
+    )
+    assert refund["ok"] is True
+    assert urgent.get(refund["ticket_id"])["priority"] == "urgent"
+
+    asked = _desk()
+    human = asked.create(
+        "C-101", "asked_for_human", "Customer asked for a human", priority="low"
+    )
+    assert human["ok"] is True
+    assert asked.get(human["ticket_id"])["priority"] == "normal"
+
+
+def test_T4_detect_handover_order_and_words() -> None:
+    detect_handover = _tickets().detect_handover
+
+    assert detect_handover("The kettle gave a shock and smoke came out") == "safety"
+    assert detect_handover("I will call my lawyer") == "legal"
+    assert detect_handover("I want to talk to a real person") == "asked_for_human"
+    assert detect_handover("Where is my order?") is None
+
+    assert (
+        detect_handover("I want a lawyer because the kettle gave a shock")
+        == "safety"
+    )
+    assert (
+        detect_handover("I want to talk to a human, I will call my lawyer")
+        == "legal"
+    )
+    assert (
+        detect_handover("kya main manager se baat kar sakta hoon")
+        == "asked_for_human"
+    )
+
+    safety_words = [
+        "fire",
+        "smoke",
+        "spark",
+        "sparks",
+        "shock",
+        "burn",
+        "burnt",
+        "poison",
+        "poisoning",
+        "vomit",
+        "vomiting",
+        "sick",
+        "hospital",
+        "aag",
+        "dhuan",
+        "dhuaan",
+        "bimar",
+        "bimaar",
+        "ulti",
+    ]
+    for word in safety_words:
+        assert detect_handover(f"Short sentence with {word} in it") == "safety", word
+
+    legal_words = [
+        "lawyer",
+        "wakeel",
+        "court",
+        "police",
+        "legal",
+        "viral",
+        "social media",
+        "facebook",
+        "tiktok",
+    ]
+    for word in legal_words:
+        assert detect_handover(f"Short sentence with {word} in it") == "legal", word
+    assert detect_handover("Short sentence with social  media in it") == "legal"
+
+
+# --- Triage (T6) ---
+
+
+def test_T6_triage_priority_and_category() -> None:
+    desk = _desk()
+    model = FakeChatModel(
+        replies=[_triage_reply(category="refund", priority="normal")]
+    )
+    created = _create_with_triage(
+        desk,
+        model,
+        customer_id="C-103",
+        reason="refund_review",
+        summary="Kettle not working",
+        message="My kettle is not working",
+        order_id="QB-1003",
+        refund={"sku": "E-401", "amount": 6500, "refund_reason": "not_working"},
+    )
+    assert created["ok"] is True
+    ticket = desk.get(created["ticket_id"])
+    assert ticket is not None
+    assert ticket["category"] == "refund"
+    assert ticket["priority"] == "high"
+    assert len(model.received) == 1
+    human_texts = [
+        str(getattr(message, "content", ""))
+        for message in model.received[0]
+        if getattr(message, "type", None) == "human"
+    ]
+    assert human_texts == ["My kettle is not working"]
+
+    cases = [
+        ("safety", "urgent", "low", "urgent"),
+        ("asked_for_human", "normal", "high", "high"),
+        ("not_found", "normal", "urgent", "urgent"),
+    ]
+    for reason, default_priority, triage_priority, expected in cases:
+        case_desk = _desk()
+        case_model = FakeChatModel(
+            replies=[_triage_reply(priority=triage_priority, category="other")]
+        )
+        result = _create_with_triage(
+            case_desk,
+            case_model,
+            customer_id="C-101",
+            reason=reason,
+            summary=f"Priority case {reason}",
+            message="My order has a problem",
+        )
+        assert result["ok"] is True
+        case_ticket = case_desk.get(result["ticket_id"])
+        assert case_ticket is not None
+        assert case_ticket["priority"] == expected
+        assert len(case_model.received) == 1
+
+
+def test_T6_triage_failure_keeps_defaults(tmp_path: Path) -> None:
+    desk = _desk()
+    log_path = tmp_path / "logs" / "triage-error.jsonl"
+    model = FakeChatModel(replies=[RuntimeError("triage model down")])
+    created = _create_with_triage(
+        desk,
+        model,
+        customer_id="C-101",
+        reason="asked_for_human",
+        summary="Customer asked for a human",
+        message="I want to talk to a human",
+        log_path=log_path,
+    )
+    assert created["ok"] is True
+    ticket = desk.get(created["ticket_id"])
+    assert ticket is not None
+    assert ticket["category"] == "other"
+    assert ticket["priority"] == "normal"
+    assert len(model.received) == 1
+    logs = _read_logs(log_path)
+    assert any(
+        line.get("event") == "error"
+        and line.get("level") == "ERROR"
+        and line.get("customer_id") == "C-101"
+        for line in logs
+    )
+
+    invalid = _desk()
+    invalid_log = tmp_path / "logs" / "triage-invalid.jsonl"
+    invalid_model = FakeChatModel(
+        replies=[_triage_reply(category="not_a_category")]
+    )
+    result = _create_with_triage(
+        invalid,
+        invalid_model,
+        customer_id="C-103",
+        reason="safety",
+        summary="Kettle gave a shock",
+        message="The kettle gave a shock",
+        log_path=invalid_log,
+    )
+    assert result["ok"] is True
+    invalid_ticket = invalid.get(result["ticket_id"])
+    assert invalid_ticket is not None
+    assert invalid_ticket["category"] == "other"
+    assert invalid_ticket["priority"] == "urgent"
+    assert len(invalid_model.received) == 1
+    assert any(
+        line.get("event") == "error" and line.get("level") == "ERROR"
+        for line in _read_logs(invalid_log)
+    )
+
+
+def test_T6_existing_ticket_not_retriaged() -> None:
+    desk = _desk()
+    model = FakeChatModel(
+        replies=[_triage_reply(category="delivery_problem", priority="normal")]
+    )
+    first = _create_with_triage(
+        desk,
+        model,
+        customer_id="C-101",
+        reason="asked_for_human",
+        summary="Customer asked for a human",
+        message="I want to talk to a real person",
+    )
+    assert first == {
+        "ok": True,
+        "ticket_id": "T-0001",
+        "status": "open",
+        "existing": False,
+    }
+    second = _create_with_triage(
+        desk,
+        model,
+        customer_id="C-101",
+        reason="asked_for_human",
+        summary="Customer asked for a human again",
+        message="I want to talk to a real person",
+    )
+    assert second["ok"] is True
+    assert second["ticket_id"] == "T-0001"
+    assert second["existing"] is True
+    assert len(model.received) == 1
+    ticket = desk.get("T-0001")
+    assert ticket is not None
+    assert ticket["category"] == "delivery_problem"
+    assert ticket["priority"] == "normal"
+    assert ticket["internal_note"].strip()
+    assert desk.get("T-0002") is None
+
+    order_desk = _desk()
+    order_model = FakeChatModel(
+        replies=[
+            _triage_reply(
+                category="order_status",
+                priority="normal",
+                order_id="QB-1017",
+            )
+        ]
+    )
+    order_created = _create_with_triage(
+        order_desk,
+        order_model,
+        customer_id="C-117",
+        reason="not_found",
+        summary="Order not arrived",
+        message="Mera order QB 1017 abhi tak nahi aaya",
+    )
+    assert order_created["ok"] is True
+    order_ticket = order_desk.get(order_created["ticket_id"])
+    assert order_ticket is not None
+    assert order_ticket["order_id"] == "QB-1017"
+    assert order_ticket["category"] == "order_status"
+    assert len(order_model.received) == 1
+
+
+# --- One open ticket per issue (T7) ---
+
+
+def test_T7_one_open_ticket_per_issue() -> None:
+    desk = _desk()
+    first = desk.create("C-103", "asked_for_human", "Customer asked for a human")
+    assert first == {
+        "ok": True,
+        "ticket_id": "T-0001",
+        "status": "open",
+        "existing": False,
+    }
+    second = desk.create("C-103", "asked_for_human", "Customer asked for a human")
+    assert second["ok"] is True
+    assert second["ticket_id"] == "T-0001"
+    assert second["status"] == "open"
+    assert second["existing"] is True
+    assert desk.get("T-0002") is None
+    assert len(desk.for_customer("C-103")) == 1
+    ticket = desk.get("T-0001")
+    assert ticket is not None
+    assert ticket["internal_note"].strip()
+
+    order_desk = _desk()
+    first_order = order_desk.create(
+        "C-101",
+        "refund_review",
+        "Refund review one",
+        order_id="QB-1001",
+        refund={"sku": "G-201", "amount": 2350, "refund_reason": "damaged"},
+    )
+    assert first_order["ok"] is True
+    repeated_order = order_desk.create(
+        "C-101",
+        "refund_review",
+        "Refund review two",
+        order_id="QB-1001",
+        refund={"sku": "G-201", "amount": 2350, "refund_reason": "damaged"},
+    )
+    assert repeated_order["ok"] is True
+    assert repeated_order["ticket_id"] == first_order["ticket_id"]
+    assert repeated_order["existing"] is True
+    repeated_ticket = order_desk.get(first_order["ticket_id"])
+    assert repeated_ticket is not None
+    assert repeated_ticket["internal_note"].strip()
+    different_order = order_desk.create(
+        "C-101", "refund_review", "Refund review other order", order_id="QB-1005"
+    )
+    assert different_order["ok"] is True
+    assert different_order["ticket_id"] != first_order["ticket_id"]
+    assert different_order["existing"] is False
+
+    mixed_desk = _desk()
+    human = mixed_desk.create("C-101", "asked_for_human", "Need a human")
+    assert human["ok"] is True
+    human_again = mixed_desk.create("C-101", "asked_for_human", "Need a human again")
+    assert human_again["ok"] is True
+    assert human_again["ticket_id"] == human["ticket_id"]
+    assert human_again["existing"] is True
+    refund_ticket = mixed_desk.create(
+        "C-101", "refund_review", "Refund review with order", order_id="QB-1001"
+    )
+    assert refund_ticket["ok"] is True
+    assert refund_ticket["ticket_id"] != human["ticket_id"]
+    assert refund_ticket["existing"] is False
+
+    resolved_desk = _desk()
+    old = resolved_desk.create("C-101", "asked_for_human", "Need a human")
+    assert resolved_desk.set_status(old["ticket_id"], "resolved") == {"ok": True}
+    new = resolved_desk.create("C-101", "asked_for_human", "Need a human")
+    assert new["ok"] is True
+    assert new["ticket_id"] == "T-0002"
+    assert new["existing"] is False
+
+    shared_desk = _desk()
+    first_customer = shared_desk.create(
+        "C-101", "asked_for_human", "C-101 needs help"
+    )
+    other_customer = shared_desk.create(
+        "C-103", "asked_for_human", "C-103 needs help"
+    )
+    assert first_customer["ok"] is True
+    assert other_customer["ok"] is True
+    assert other_customer["ticket_id"] != first_customer["ticket_id"]
+    assert other_customer["existing"] is False
+    assert [
+        item["ticket_id"] for item in shared_desk.for_customer("C-101")
+    ] == [first_customer["ticket_id"]]
+    assert [
+        item["ticket_id"] for item in shared_desk.for_customer("C-103")
+    ] == [other_customer["ticket_id"]]
