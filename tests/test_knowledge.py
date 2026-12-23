@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 
 import copilot.config as config
-from tests.fakes import fake_embeddings, fake_pinecone
+from tests.fakes import (
+    FakeMatch,
+    FakeQueryResponse,
+    fake_embeddings,
+    fake_pinecone,
+)
 
 
 def _knowledge() -> Any:
@@ -52,6 +59,92 @@ def _counts_from_output(output: str) -> tuple[int, int]:
     assert pages is not None, output
     assert chunks is not None, output
     return int(pages.group(1)), int(chunks.group(1))
+
+
+class StubIndex:
+    """A search-only fake index that returns fixed scores."""
+
+    def __init__(
+        self,
+        scores: list[float],
+        namespaces: dict[str, dict[str, int]] | None = None,
+    ) -> None:
+        self.scores = list(scores)
+        self.fail_query = False
+        self._namespaces = (
+            dict(namespaces)
+            if namespaces is not None
+            else {"quickbasket_help": {"vector_count": 1}}
+        )
+
+    def describe_index_stats(self) -> FakeQueryResponse:
+        return FakeQueryResponse(
+            dimension=64,
+            index_fullness=0.0,
+            total_vector_count=sum(
+                int(item.get("vector_count", 0))
+                for item in self._namespaces.values()
+            ),
+            namespaces=dict(self._namespaces),
+        )
+
+    def query(
+        self,
+        vector: list[float] | None = None,
+        top_k: int = 3,
+        namespace: str | None = None,
+        include_metadata: bool = True,
+        **kwargs: Any,
+    ) -> FakeQueryResponse:
+        if self.fail_query:
+            raise RuntimeError("connection refused")
+        limit = top_k if top_k and top_k > 0 else 3
+        matches = []
+        for index, score in enumerate(self.scores[:limit]):
+            matches.append(
+                FakeMatch(
+                    id=f"stub-{index}",
+                    score=float(score),
+                    metadata={
+                        "text": f"Stub text {index}",
+                        "source": f"Stub source {index}",
+                        "file": "07-refund-policy.md",
+                        "title": "Refund policy",
+                        "heading": f"Heading {index}",
+                    },
+                )
+            )
+        return FakeQueryResponse(matches=matches, namespace=namespace)
+
+
+class StubPinecone:
+    """A tiny Pinecone client that returns a StubIndex."""
+
+    def __init__(
+        self,
+        scores: list[float] | None = None,
+        index_name: str = "quickbasket-help",
+        index_exists: bool = True,
+        namespaces: dict[str, dict[str, int]] | None = None,
+    ) -> None:
+        self.index_name = index_name
+        self.index_exists = index_exists
+        self.index = StubIndex(scores or [], namespaces=namespaces)
+
+    def has_index(self, name: str) -> bool:
+        return self.index_exists and name == self.index_name
+
+    def describe_index(self, name: str) -> Any:
+        if not self.has_index(name):
+            raise KeyError(f"Index '{name}' does not exist.")
+        return SimpleNamespace(
+            name=name, dimension=64, metric="cosine", host="stub"
+        )
+
+    def Index(self, name: str = "", host: str = "", **kwargs: Any) -> StubIndex:
+        if not self.has_index(name):
+            raise KeyError(f"Index '{name}' does not exist.")
+        return self.index
 
 
 def test_K1_help_pages_load_20() -> None:
@@ -473,3 +566,229 @@ def test_K5_rebuild_index_command_prints_counts(monkeypatch, capsys) -> None:
     second_pages, second_chunks = _counts_from_output(second_output)
     assert (second_pages, second_chunks) == (first_pages, first_chunks)
     assert len(index.namespaces["quickbasket_help"]) == second_chunks
+
+
+def test_K6_exact_chunk_text_found_first() -> None:
+    knowledge = _knowledge()
+    client = fake_pinecone()
+    embeddings = fake_embeddings()
+    knowledge.build_index(
+        client,
+        embeddings,
+        index="quickbasket-help",
+        namespace="quickbasket_help",
+    )
+    chunks = knowledge.split_pages(knowledge.load_help_pages())
+    search = knowledge.HelpSearch(
+        client,
+        embeddings,
+        index="quickbasket-help",
+        namespace="quickbasket_help",
+        min_score=0.6,
+    )
+
+    refund_chunk = next(
+        chunk for chunk in chunks if chunk.metadata["heading"] == "How refunds are paid"
+    )
+    refund_result = search.search(refund_chunk.page_content)
+    assert refund_result["found"] is True
+    assert refund_result["error"] is None
+    assert (
+        refund_result["results"][0]["source"]
+        == "Refund policy › How refunds are paid"
+    )
+    assert refund_result["results"][0]["score"] > 0.99
+
+    delivery_chunk = next(
+        chunk for chunk in chunks if chunk.metadata["heading"] == "Delivery fee"
+    )
+    delivery_result = search.search(delivery_chunk.page_content)
+    assert delivery_result["found"] is True
+    assert (
+        delivery_result["results"][0]["source"]
+        == "Delivery times and fees › Delivery fee"
+    )
+    assert delivery_result["results"][0]["score"] > 0.99
+
+
+def test_K6_at_most_3_best_first_with_fields() -> None:
+    knowledge = _knowledge()
+    client = fake_pinecone()
+    embeddings = fake_embeddings()
+    knowledge.build_index(
+        client,
+        embeddings,
+        index="quickbasket-help",
+        namespace="quickbasket_help",
+    )
+    chunks = knowledge.split_pages(knowledge.load_help_pages())
+    known_files = {chunk.metadata["file"] for chunk in chunks}
+    search = knowledge.HelpSearch(
+        client,
+        embeddings,
+        index="quickbasket-help",
+        namespace="quickbasket_help",
+        min_score=-2.0,
+    )
+
+    result = search.search(chunks[0].page_content)
+
+    assert result["found"] is True
+    assert result["error"] is None
+    results = result["results"]
+    assert len(results) == 3
+    scores = [item["score"] for item in results]
+    assert scores == sorted(scores, reverse=True)
+    for item in results:
+        assert set(item.keys()) == {"text", "source", "file", "score"}
+        assert isinstance(item["text"], str) and item["text"].strip()
+        assert isinstance(item["source"], str) and item["source"].strip()
+        assert item["file"] in known_files
+        assert isinstance(item["score"], (int, float))
+
+
+def test_K7_best_exactly_min_score_found() -> None:
+    knowledge = _knowledge()
+    embeddings = fake_embeddings()
+
+    at_cutoff = knowledge.HelpSearch(
+        StubPinecone(scores=[0.60]),
+        embeddings,
+        index="quickbasket-help",
+        namespace="quickbasket_help",
+        min_score=0.6,
+    )
+    found = at_cutoff.search("delivery fee")
+    assert found["found"] is True
+    assert found["error"] is None
+    assert len(found["results"]) == 1
+    assert found["results"][0]["score"] == 0.6
+
+    below_cutoff = knowledge.HelpSearch(
+        StubPinecone(scores=[0.599]),
+        embeddings,
+        index="quickbasket-help",
+        namespace="quickbasket_help",
+        min_score=0.6,
+    )
+    not_found = below_cutoff.search("delivery fee")
+    assert not_found["found"] is False
+    assert not_found["results"] == []
+    assert not_found["error"] is None
+
+
+def test_K7_below_min_score_not_found() -> None:
+    knowledge = _knowledge()
+    embeddings = fake_embeddings()
+
+    mixed = knowledge.HelpSearch(
+        StubPinecone(scores=[0.65, 0.59]),
+        embeddings,
+        index="quickbasket-help",
+        namespace="quickbasket_help",
+        min_score=0.6,
+    )
+    found = mixed.search("delivery fee")
+    assert found["found"] is True
+    assert found["error"] is None
+    assert len(found["results"]) == 1
+    assert found["results"][0]["score"] == 0.65
+
+    all_weak = knowledge.HelpSearch(
+        StubPinecone(scores=[0.59, 0.2]),
+        embeddings,
+        index="quickbasket-help",
+        namespace="quickbasket_help",
+        min_score=0.6,
+    )
+    not_found = all_weak.search("delivery fee")
+    assert not_found["found"] is False
+    assert not_found["results"] == []
+    assert not_found["error"] is None
+
+
+def test_K7_min_score_from_settings(monkeypatch) -> None:
+    knowledge = _knowledge()
+    embeddings = fake_embeddings()
+    client = StubPinecone(scores=[0.65])
+
+    monkeypatch.setenv("MIN_SCORE", "0.7")
+    strict_cutoff = float(os.getenv("MIN_SCORE", "0.6"))
+    strict = knowledge.HelpSearch(
+        client,
+        embeddings,
+        index="quickbasket-help",
+        namespace="quickbasket_help",
+        min_score=strict_cutoff,
+    )
+    assert strict.search("delivery fee")["found"] is False
+
+    monkeypatch.setenv("MIN_SCORE", "0.5")
+    loose_cutoff = float(os.getenv("MIN_SCORE", "0.6"))
+    loose = knowledge.HelpSearch(
+        client,
+        embeddings,
+        index="quickbasket-help",
+        namespace="quickbasket_help",
+        min_score=loose_cutoff,
+    )
+    assert loose.search("delivery fee")["found"] is True
+
+
+def test_K8_client_error_returns_clear_error() -> None:
+    knowledge = _knowledge()
+    client = StubPinecone(scores=[0.9])
+    search = knowledge.HelpSearch(
+        client,
+        fake_embeddings(),
+        index="quickbasket-help",
+        namespace="quickbasket_help",
+        min_score=0.6,
+    )
+
+    client.index.fail_query = True
+    failed = search.search("delivery fee")
+    assert failed["found"] is False
+    assert failed["results"] == []
+    assert isinstance(failed["error"], str) and failed["error"].strip()
+
+    client.index.fail_query = False
+    recovered = search.search("delivery fee")
+    assert recovered["found"] is True
+    assert recovered["error"] is None
+    assert len(recovered["results"]) == 1
+    assert recovered["results"][0]["score"] == 0.9
+
+
+def test_K8_missing_index_or_namespace_no_crash() -> None:
+    knowledge = _knowledge()
+    embeddings = fake_embeddings()
+
+    missing_index_search = knowledge.HelpSearch(
+        fake_pinecone(),
+        embeddings,
+        index="quickbasket-help",
+        namespace="quickbasket_help",
+        min_score=0.6,
+    )
+    missing_index = missing_index_search.search("delivery fee")
+    assert missing_index["found"] is False
+    assert missing_index["results"] == []
+    assert isinstance(missing_index["error"], str) and missing_index["error"].strip()
+
+    client = fake_pinecone()
+    client.create_index(name="quickbasket-help", dimension=64, metric="cosine")
+    missing_namespace_search = knowledge.HelpSearch(
+        client,
+        embeddings,
+        index="quickbasket-help",
+        namespace="quickbasket_help",
+        min_score=0.6,
+    )
+    missing_namespace = missing_namespace_search.search("delivery fee")
+    assert missing_namespace["found"] is False
+    assert missing_namespace["results"] == []
+    assert (
+        isinstance(missing_namespace["error"], str)
+        and missing_namespace["error"].strip()
+    )
