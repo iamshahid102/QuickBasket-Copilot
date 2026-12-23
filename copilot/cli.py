@@ -286,6 +286,75 @@ def _run_rebuild() -> int:
     return 0
 
 
+def _staff_desk() -> Any:
+    """Build the ticket desk from the DB_PATH setting for staff commands."""
+    from copilot import config
+    from copilot.tickets import TicketDesk
+
+    return TicketDesk(db_path=config._setting("DB_PATH"))
+
+
+def _print_staff_tickets(desk: Any) -> int:
+    """Print open tickets, urgent first then oldest first (T11)."""
+    for ticket in desk.open_tickets():
+        order_id = ticket.get("order_id") or "-"
+        print(
+            f"{ticket['ticket_id']}  {ticket['priority']:<7}  "
+            f"{ticket['reason']:<15}  {ticket['customer_id']}  "
+            f"{order_id}  {ticket['summary']}"
+        )
+    return 0
+
+
+def _print_staff_ticket(desk: Any, ticket_id: str) -> int:
+    """Print every T2 field of one ticket (T11)."""
+    ticket = desk.get(ticket_id)
+    if ticket is None:
+        print(f"Ticket {ticket_id} not found.")
+        return 1
+    order_id = ticket.get("order_id") or "-"
+    print(f"Ticket: {ticket['ticket_id']}")
+    print(f"Customer: {ticket['customer_id']}   Order: {order_id}")
+    print(
+        f"Reason: {ticket['reason']}   Category: {ticket['category']}   "
+        f"Priority: {ticket['priority']}   Status: {ticket['status']}"
+    )
+    print(f"Summary: {ticket['summary']}")
+    print(f"Chat summary: {ticket['chat_summary']}")
+    if ticket.get("sku") is not None or ticket.get("amount") is not None:
+        print(
+            f"Refund: SKU {ticket.get('sku') or '-'}, "
+            f"amount {ticket.get('amount') or 0}, "
+            f"reason {ticket.get('refund_reason') or '-'}"
+        )
+    print(f"Created: {ticket['created_at']}   Updated: {ticket['updated_at']}")
+    print(f"Staff reply: {ticket['staff_reply']}")
+    print(f"Internal note: {ticket['internal_note']}")
+    return 0
+
+
+def _run_staff(args: list[str]) -> int:
+    """Run the staff desk commands that read the saved tickets (T11)."""
+    if not args:
+        print("Usage: python -m copilot.cli staff tickets | ticket T-0001")
+        return 1
+    try:
+        desk = _staff_desk()
+    except RuntimeError as exc:
+        print(str(exc))
+        return 1
+    command = args[0]
+    if command == "tickets":
+        return _print_staff_tickets(desk)
+    if command == "ticket":
+        if len(args) < 2:
+            print("Please give a ticket ID, like T-0001.")
+            return 1
+        return _print_staff_ticket(desk, args[1])
+    print("Usage: python -m copilot.cli staff tickets | ticket T-0001")
+    return 1
+
+
 def _run_chat() -> int:
     """Start the real terminal chat with the configured model."""
     from copilot.agent import build_agent
@@ -338,8 +407,10 @@ def main(argv: list[str] | None = None) -> int:
         return _show_summary(path)
     if command == "rebuild-index":
         return _run_rebuild()
+    if command == "staff":
+        return _run_staff(args[1:])
     print(
-        'Usage: python -m copilot.cli chat | triage "message" | logs | logs --last 20 | rebuild-index'
+        'Usage: python -m copilot.cli chat | triage "message" | logs | logs --last 20 | rebuild-index | staff tickets'
     )
     return 1
 
