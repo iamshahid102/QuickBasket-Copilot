@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -76,6 +77,15 @@ def _read_logs(path: Path) -> list[dict[str, Any]]:
         for line in path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
+
+
+def _prepare_cli_workspace(tmp_path: Path, name: str) -> Path:
+    """Make a temporary working folder with test data for staff CLI runs."""
+    folder = tmp_path / name
+    folder.mkdir(parents=True, exist_ok=True)
+    source = Path(__file__).resolve().parents[1] / "data"
+    shutil.copytree(source, folder / "data")
+    return folder
 
 
 class _StubSearch:
@@ -1242,3 +1252,660 @@ def test_T10_for_customer_only_safe_fields(tmp_path: Path) -> None:
     assert response.status_code == 200, response.text
     assert response.json() == {"tickets": []}
     assert "T-0001" not in response.text
+
+
+# --- Staff desk (T11) ---
+
+
+def test_T11_open_tickets_sort_and_filter() -> None:
+    # T11-a: urgent first, then the rest oldest first (created_at, ticket_id).
+    desk = _desk()
+    normal = desk.create("C-101", "not_found", "Normal issue")
+    high = desk.create("C-103", "legal", "Legal issue")
+    urgent = desk.create("C-102", "safety", "Kettle gave a shock")
+    other = desk.create("C-109", "tool_error", "Tool failed")
+    for created in (normal, high, urgent, other):
+        assert created["ok"] is True
+    ordered = desk.open_tickets()
+    assert [ticket["ticket_id"] for ticket in ordered] == [
+        urgent["ticket_id"],
+        normal["ticket_id"],
+        high["ticket_id"],
+        other["ticket_id"],
+    ]
+    assert [ticket["priority"] for ticket in ordered] == [
+        "urgent",
+        "normal",
+        "high",
+        "normal",
+    ]
+
+    # T11-b: resolved and closed tickets are not open.
+    status_desk = _desk()
+    open_id = status_desk.create("C-101", "not_found", "Open")["ticket_id"]
+    in_progress_id = status_desk.create("C-103", "not_found", "In progress")[
+        "ticket_id"
+    ]
+    waiting_id = status_desk.create("C-102", "not_found", "Waiting")["ticket_id"]
+    resolved_id = status_desk.create("C-109", "not_found", "Resolved")["ticket_id"]
+    closed_id = status_desk.create("C-105", "not_found", "Closed")["ticket_id"]
+    for ticket_id, status in [
+        (in_progress_id, "in_progress"),
+        (waiting_id, "waiting_on_customer"),
+        (resolved_id, "resolved"),
+    ]:
+        assert status_desk.set_status(ticket_id, status) == {"ok": True}
+    assert status_desk.set_status(closed_id, "resolved") == {"ok": True}
+    assert status_desk.set_status(closed_id, "closed") == {"ok": True}
+
+    visible_ids = {ticket["ticket_id"] for ticket in status_desk.open_tickets()}
+    assert visible_ids == {open_id, in_progress_id, waiting_id}
+    assert resolved_id not in visible_ids
+    assert closed_id not in visible_ids
+
+
+def test_T11_reply_and_status_rules() -> None:
+    # T11-c, T11-d: reply on an open ticket moves it to waiting_on_customer.
+    desk = _desk()
+    open_id = desk.create("C-101", "not_found", "Open ticket")["ticket_id"]
+    assert desk.reply(open_id, "Your rider is on the way") == {"ok": True}
+    replied = desk.get(open_id)
+    assert replied is not None
+    assert replied["staff_reply"] == "Your rider is on the way"
+    assert replied["status"] == "waiting_on_customer"
+
+    # Reply on a resolved ticket is refused and changes nothing.
+    resolved_id = desk.create("C-103", "not_found", "Resolved ticket")["ticket_id"]
+    assert desk.set_status(resolved_id, "resolved") == {"ok": True}
+    resolved_before = desk.get(resolved_id)
+    assert resolved_before is not None
+    refused_resolved = desk.reply(resolved_id, "Too late reply")
+    assert refused_resolved["ok"] is False
+    assert refused_resolved["error"]
+    resolved_after = desk.get(resolved_id)
+    assert resolved_after is not None
+    assert resolved_after["status"] == "resolved"
+    assert resolved_after["staff_reply"] == resolved_before["staff_reply"]
+
+    # Reply on a closed ticket is refused and changes nothing.
+    closed_id = desk.create("C-102", "not_found", "Closed ticket")["ticket_id"]
+    assert desk.set_status(closed_id, "resolved") == {"ok": True}
+    assert desk.set_status(closed_id, "closed") == {"ok": True}
+    closed_before = desk.get(closed_id)
+    assert closed_before is not None
+    refused_closed = desk.reply(closed_id, "No reply")
+    assert refused_closed["ok"] is False
+    assert refused_closed["error"]
+    closed_after = desk.get(closed_id)
+    assert closed_after is not None
+    assert closed_after["status"] == "closed"
+    assert closed_after["staff_reply"] == closed_before["staff_reply"]
+
+    # Reply on an unknown ticket is refused and creates nothing.
+    unknown = desk.reply("T-9999", "Hello")
+    assert unknown["ok"] is False
+    assert unknown["error"]
+    assert desk.get("T-9999") is None
+
+
+def test_T11_approve_refund_ticket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tickets = _tickets()
+
+    # T11-e: approving pays the refund and resolves the ticket.
+    desk = _desk(tmp_path / "approve.db")
+    store = Store(today=TODAY, db_path=str(tmp_path / "approve-store.db"))
+    created = desk.create(
+        "C-103",
+        "refund_review",
+        "Refund review for QB-1003 item E-401",
+        category="refund",
+        order_id="QB-1003",
+        refund={"sku": "E-401", "amount": 6500, "refund_reason": "not_working"},
+    )
+    assert created["ok"] is True
+    assert created["ticket_id"] == "T-0001"
+    result = tickets.approve_refund_ticket(desk, store, "T-0001")
+    assert result == {"ok": True, "refund_id": "RF-0001", "amount": 6500}
+    assert store.list_refunds() == [
+        {
+            "refund_id": "RF-0001",
+            "order_id": "QB-1003",
+            "sku": "E-401",
+            "reason": "not_working",
+            "amount": 6500,
+        }
+    ]
+    approved = desk.get("T-0001")
+    assert approved is not None
+    assert approved["status"] == "resolved"
+
+    # T11-e log check through the staff CLI that calls approve_refund_ticket.
+    folder = _prepare_cli_workspace(tmp_path, "approve-cli")
+    db_path = folder / "approve-cli.db"
+    cli_desk = _desk(db_path)
+    cli_created = cli_desk.create(
+        "C-103",
+        "refund_review",
+        "Refund review for QB-1003 item E-401",
+        category="refund",
+        order_id="QB-1003",
+        refund={"sku": "E-401", "amount": 6500, "refund_reason": "not_working"},
+    )
+    assert cli_created["ok"] is True
+    monkeypatch.setenv("DB_PATH", str(db_path))
+    monkeypatch.setenv("STORE_TODAY", TODAY)
+    monkeypatch.chdir(folder)
+    from copilot.cli import main
+
+    assert main(["staff", "approve", "T-0001"]) == 0
+    capsys.readouterr()
+    log_path = folder / "logs" / "copilot.jsonl"
+    approve_logs = _read_logs(log_path)
+    assert any(
+        line.get("event") == "refund_paid"
+        and line.get("level") == "INFO"
+        and line.get("refund_id") == "RF-0001"
+        and line.get("amount") == 6500
+        for line in approve_logs
+    )
+    assert _desk(db_path).get("T-0001")["status"] == "resolved"
+    assert Store(today=TODAY, data_dir=folder / "data", db_path=str(db_path)).list_refunds() == [
+        {
+            "refund_id": "RF-0001",
+            "order_id": "QB-1003",
+            "sku": "E-401",
+            "reason": "not_working",
+            "amount": 6500,
+        }
+    ]
+
+    # T11-f: a line refunded directly first makes approval fail and pay nothing.
+    stale_desk = _desk(tmp_path / "stale-direct.db")
+    stale_store = Store(today=TODAY, db_path=str(tmp_path / "stale-store.db"))
+    stale_created = stale_desk.create(
+        "C-109",
+        "refund_review",
+        "Refund review for QB-1009 item G-204",
+        category="refund",
+        order_id="QB-1009",
+        refund={"sku": "G-204", "amount": 1650, "refund_reason": "changed_mind"},
+    )
+    assert stale_created["ok"] is True
+    direct = stale_store.issue_refund("QB-1009", "G-204", "changed_mind")
+    assert direct == {"ok": True, "refund_id": "RF-0001", "amount": 1650}
+    stale_result = tickets.approve_refund_ticket(stale_desk, stale_store, "T-0001")
+    assert stale_result["ok"] is False
+    assert stale_result["error"]
+    assert "already refunded" in str(stale_result["error"]).lower()
+    assert len(stale_store.list_refunds()) == 1
+    stale_ticket = stale_desk.get("T-0001")
+    assert stale_ticket is not None
+    assert stale_ticket["status"] == "open"
+
+    # T11-f log check through the staff CLI: no refund_paid is written.
+    stale_folder = _prepare_cli_workspace(tmp_path, "stale-cli")
+    stale_db = stale_folder / "stale-cli.db"
+    stale_cli_desk = _desk(stale_db)
+    stale_cli_store = Store(
+        today=TODAY, data_dir=stale_folder / "data", db_path=str(stale_db)
+    )
+    created_stale = stale_cli_desk.create(
+        "C-109",
+        "refund_review",
+        "Refund review for QB-1009 item G-204",
+        category="refund",
+        order_id="QB-1009",
+        refund={"sku": "G-204", "amount": 1650, "refund_reason": "changed_mind"},
+    )
+    assert created_stale["ok"] is True
+    first_refund = stale_cli_store.issue_refund("QB-1009", "G-204", "changed_mind")
+    assert first_refund == {"ok": True, "refund_id": "RF-0001", "amount": 1650}
+    monkeypatch.setenv("DB_PATH", str(stale_db))
+    monkeypatch.chdir(stale_folder)
+    stale_code = main(["staff", "approve", "T-0001"])
+    stale_output = capsys.readouterr()
+    stale_text = stale_output.out + stale_output.err
+    assert stale_code != 0
+    assert "already refunded" in stale_text.lower()
+    assert _desk(stale_db).get("T-0001")["status"] == "open"
+    reopened_store = Store(
+        today=TODAY, data_dir=stale_folder / "data", db_path=str(stale_db)
+    )
+    assert len(reopened_store.list_refunds()) == 1
+    stale_log = stale_folder / "logs" / "copilot.jsonl"
+    if stale_log.is_file():
+        assert not any(
+            line.get("event") == "refund_paid"
+            for line in _read_logs(stale_log)
+        )
+
+    # T11-h: non-refund tickets and unknown IDs are refused without payment.
+    non_refund_desk = _desk()
+    non_refund_desk.create("C-101", "asked_for_human", "Need a human")
+    no_money_store = Store(today=TODAY)
+    refused = tickets.approve_refund_ticket(
+        non_refund_desk, no_money_store, "T-0001"
+    )
+    assert refused["ok"] is False
+    assert refused["error"]
+    assert no_money_store.list_refunds() == []
+    assert non_refund_desk.get("T-0001")["status"] == "open"
+    unknown = tickets.approve_refund_ticket(
+        non_refund_desk, no_money_store, "T-9999"
+    )
+    assert unknown["ok"] is False
+    assert unknown["error"]
+    assert no_money_store.list_refunds() == []
+
+
+def test_T11_reject_refund_ticket(tmp_path: Path) -> None:
+    # T11-g: rejecting needs a reason, resolves the ticket and pays nothing.
+    tickets = _tickets()
+    db_path = tmp_path / "reject.db"
+    desk = _desk(db_path)
+    store = Store(today=TODAY, db_path=str(db_path))
+    created = desk.create(
+        "C-103",
+        "refund_review",
+        "Refund review for QB-1003 item E-401",
+        category="refund",
+        order_id="QB-1003",
+        refund={"sku": "E-401", "amount": 6500, "refund_reason": "not_working"},
+    )
+    assert created["ok"] is True
+    assert created["ticket_id"] == "T-0001"
+
+    for missing_reason in ("", "   "):
+        refused = tickets.reject_refund_ticket(desk, "T-0001", missing_reason)
+        assert refused["ok"] is False
+        assert refused["error"]
+        assert desk.get("T-0001")["status"] == "open"
+
+    unknown = tickets.reject_refund_ticket(desk, "T-9999", "Item was used")
+    assert unknown["ok"] is False
+    assert unknown["error"]
+
+    result = tickets.reject_refund_ticket(desk, "T-0001", "Item was used")
+    assert result == {"ok": True}
+    rejected = desk.get("T-0001")
+    assert rejected is not None
+    assert rejected["status"] == "resolved"
+    assert "Item was used" in rejected["staff_reply"]
+    assert store.list_refunds() == []
+    assert Store(today=TODAY, db_path=str(db_path)).list_refunds() == []
+
+
+def test_T11_staff_cli_commands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = _prepare_cli_workspace(tmp_path, "staff-cli")
+    db_path = folder / "settings.db"
+    monkeypatch.setenv("DB_PATH", str(db_path))
+    monkeypatch.setenv("STORE_TODAY", TODAY)
+    monkeypatch.chdir(folder)
+    from copilot.cli import main
+
+    def run(args: list[str]) -> tuple[int, str]:
+        code = main(args)
+        captured = capsys.readouterr()
+        return code, captured.out + captured.err
+
+    desk = _desk(db_path)
+    refund_ticket = desk.create(
+        "C-103",
+        "refund_review",
+        "Refund review for QB-1003 item E-401",
+        category="refund",
+        priority="high",
+        order_id="QB-1003",
+        chat_summary="Please call me on 0300-1234567",
+        refund={"sku": "E-401", "amount": 6500, "refund_reason": "not_working"},
+    )
+    assert refund_ticket["ok"] is True
+    assert desk.add_note("T-0001", "Customer asked for refund review") == {
+        "ok": True
+    }
+    urgent_ticket = desk.create("C-101", "safety", "Kettle gave a shock and smoke")
+    normal_ticket = desk.create("C-102", "not_found", "Where is my parcel")
+    resolved_ticket = desk.create("C-109", "asked_for_human", "Resolved ticket")
+    status_ticket = desk.create("C-105", "tool_error", "Status change test")
+    other_refund = desk.create(
+        "C-101",
+        "refund_review",
+        "Refund review for QB-1001 item G-201",
+        category="refund",
+        priority="high",
+        order_id="QB-1001",
+        refund={"sku": "G-201", "amount": 2350, "refund_reason": "damaged"},
+    )
+    reject_ticket = desk.create(
+        "C-109",
+        "refund_review",
+        "Refund review for QB-1009 item G-204",
+        category="refund",
+        priority="high",
+        order_id="QB-1009",
+        refund={"sku": "G-204", "amount": 1650, "refund_reason": "changed_mind"},
+    )
+    assert desk.set_status(resolved_ticket["ticket_id"], "resolved") == {"ok": True}
+    for created in (urgent_ticket, normal_ticket, other_refund, reject_ticket):
+        assert created["ok"] is True
+
+    # T11-d: open tickets are listed urgent first, then oldest first.
+    code, output = run(["staff", "tickets"])
+    assert code == 0
+    assert resolved_ticket["ticket_id"] not in output
+    list_lines = output.splitlines()
+
+    def line_of(ticket_id: str) -> int:
+        for index, line in enumerate(list_lines):
+            if ticket_id in line:
+                return index
+        raise AssertionError(f"{ticket_id} missing from staff tickets output: {output}")
+
+    assert line_of(urgent_ticket["ticket_id"]) < line_of("T-0001")
+    assert line_of("T-0001") < line_of(normal_ticket["ticket_id"])
+    assert line_of(normal_ticket["ticket_id"]) < line_of(status_ticket["ticket_id"])
+    assert line_of(status_ticket["ticket_id"]) < line_of(other_refund["ticket_id"])
+    assert line_of(other_refund["ticket_id"]) < line_of(reject_ticket["ticket_id"])
+
+    # T11-d: one ticket shows every T2 field, with phone data masked.
+    detail_ticket = _desk(db_path).get("T-0001")
+    assert detail_ticket is not None
+    code, details = run(["staff", "ticket", "T-0001"])
+    assert code == 0
+    for expected in [
+        "T-0001",
+        "C-103",
+        "QB-1003",
+        "refund",
+        "high",
+        "open",
+        "refund_review",
+        "Refund review for QB-1003 item E-401",
+        "Please call me on [PHONE]",
+        "Customer asked for refund review",
+        "E-401",
+        "6500",
+        "not_working",
+        detail_ticket["created_at"],
+        detail_ticket["updated_at"],
+    ]:
+        assert expected in details, (expected, details)
+    assert "0300-1234567" not in details
+    assert "staff reply" in details.lower()
+    assert "internal note" in details.lower()
+
+    # T11-d: staff reply moves the ticket and logs ticket_updated.
+    code, _ = run(
+        ["staff", "reply", normal_ticket["ticket_id"], "Your rider is on the way"]
+    )
+    assert code == 0
+    replied = _desk(db_path).get(normal_ticket["ticket_id"])
+    assert replied is not None
+    assert replied["status"] == "waiting_on_customer"
+    assert replied["staff_reply"] == "Your rider is on the way"
+    log_path = folder / "logs" / "copilot.jsonl"
+    logs = _read_logs(log_path)
+    assert any(
+        line.get("event") == "ticket_updated"
+        and line.get("level") == "INFO"
+        and line.get("ticket_id") == normal_ticket["ticket_id"]
+        and line.get("status") == "waiting_on_customer"
+        for line in logs
+    )
+
+    # T11-d: status change is saved and logged; invalid status is refused clearly.
+    code, _ = run(["staff", "status", "T-0005", "resolved"])
+    assert code == 0
+    assert _desk(db_path).get("T-0005")["status"] == "resolved"
+    logs = _read_logs(log_path)
+    assert any(
+        line.get("event") == "ticket_updated"
+        and line.get("level") == "INFO"
+        and line.get("ticket_id") == "T-0005"
+        and line.get("status") == "resolved"
+        for line in logs
+    )
+    code, invalid_output = run(["staff", "status", "T-0001", "done"])
+    assert code != 0
+    assert "status" in invalid_output.lower()
+    assert "done" in invalid_output.lower()
+    assert _desk(db_path).get("T-0001")["status"] == "open"
+
+    # T11-i: approve and reject also run against DB_PATH and log correctly.
+    code, _ = run(["staff", "approve", "T-0001"])
+    assert code == 0
+    assert _desk(db_path).get("T-0001")["status"] == "resolved"
+    logs = _read_logs(log_path)
+    assert any(
+        line.get("event") == "refund_paid"
+        and line.get("level") == "INFO"
+        and line.get("refund_id") == "RF-0001"
+        and line.get("amount") == 6500
+        and line.get("customer_id") == "C-103"
+        for line in logs
+    )
+
+    code, _ = run(["staff", "reject", reject_ticket["ticket_id"], "Item was used"])
+    assert code == 0
+    rejected = _desk(db_path).get(reject_ticket["ticket_id"])
+    assert rejected is not None
+    assert rejected["status"] == "resolved"
+    assert "Item was used" in rejected["staff_reply"]
+    store_after = Store(today=TODAY, db_path=str(db_path))
+    assert store_after.list_refunds() == [
+        {
+            "refund_id": "RF-0001",
+            "order_id": "QB-1003",
+            "sku": "E-401",
+            "reason": "not_working",
+            "amount": 6500,
+        }
+    ]
+    logs = _read_logs(log_path)
+    assert not any(
+        line.get("event") == "refund_paid" and line.get("amount") == 1650
+        for line in logs
+    )
+    assert any(
+        line.get("event") == "ticket_updated"
+        and line.get("ticket_id") == reject_ticket["ticket_id"]
+        and line.get("status") == "resolved"
+        for line in logs
+    )
+
+    code, reject_error = run(["staff", "reject", other_refund["ticket_id"], ""])
+    assert code != 0
+    assert "reason" in reject_error.lower()
+    assert _desk(db_path).get(other_refund["ticket_id"])["status"] == "open"
+
+
+# --- Logs (T12) ---
+
+
+def test_T12_ticket_and_refund_log_events(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GOOGLE_API_KEY", "fake-google-key-not-real")
+    monkeypatch.setenv("PINECONE_API_KEY", "fake-pinecone-key-not-real")
+
+    # T12-d: small refund paid at once logs refund_paid with refund_id and amount.
+    paid_result, _, paid_desk, paid_log, _ = _run_refund_tool(
+        tmp_path,
+        customer_id="C-101",
+        order_id="QB-1001",
+        sku="F-102",
+        reason="damaged",
+        log_name="t12-paid.jsonl",
+    )
+    assert paid_result == {
+        "result": "paid",
+        "refund_id": "RF-0001",
+        "amount": 520,
+    }
+    assert paid_desk.for_customer("C-101") == []
+    paid_logs = _read_logs(paid_log)
+    assert any(
+        line.get("event") == "refund_paid"
+        and line.get("level") == "INFO"
+        and line.get("refund_id") == "RF-0001"
+        and line.get("amount") == 520
+        and line.get("customer_id") == "C-101"
+        for line in paid_logs
+    )
+    assert not any(
+        line.get("event") in {"refund_ticket", "ticket_created"}
+        for line in paid_logs
+    )
+
+    # T12-a, T12-d: a tool-created refund ticket logs ticket_created and refund_ticket.
+    ticket_result, _, _, ticket_log, _ = _run_refund_tool(
+        tmp_path,
+        customer_id="C-103",
+        order_id="QB-1003",
+        sku="E-401",
+        reason="not_working",
+        triage_reply=_triage_reply(category="refund", priority="normal"),
+        log_name="t12-ticket.jsonl",
+    )
+    assert ticket_result == {
+        "result": "ticket",
+        "ticket_id": "T-0001",
+        "status": "open",
+        "amount": 6500,
+    }
+    ticket_logs = _read_logs(ticket_log)
+    assert any(
+        line.get("event") == "ticket_created"
+        and line.get("level") == "INFO"
+        and line.get("ticket_id") == "T-0001"
+        and line.get("reason") == "refund_review"
+        and line.get("priority") == "high"
+        and line.get("customer_id") == "C-103"
+        for line in ticket_logs
+    )
+    assert any(
+        line.get("event") == "refund_ticket"
+        and line.get("level") == "INFO"
+        and line.get("ticket_id") == "T-0001"
+        and line.get("amount") == 6500
+        and line.get("customer_id") == "C-103"
+        for line in ticket_logs
+    )
+    assert not any(line.get("event") == "refund_paid" for line in ticket_logs)
+    ticket_raw = ticket_log.read_text(encoding="utf-8")
+    assert "fake-google-key-not-real" not in ticket_raw
+    assert "fake-pinecone-key-not-real" not in ticket_raw
+    for line in ticket_logs:
+        if line.get("event") in {
+            "ticket_created",
+            "ticket_updated",
+            "escalated",
+            "refund_paid",
+            "refund_ticket",
+        }:
+            assert line.get("customer_id") == "C-103"
+
+    # T12-a, T12-c, T12-e: handover through the API logs escalated and ticket_created.
+    folder = tmp_path / "t12-api"
+    desk = _ticket_desk(folder)
+    log_path = folder / "logs" / "copilot.jsonl"
+    model = FakeChatModel(replies=["I can connect you with our team."])
+    client = TestClient(
+        _make_app(folder, model=model, desk=desk, log_path=log_path)
+    )
+    token = _login(client, "C-101", "4567")
+    response = client.post(
+        "/api/chat",
+        headers=_auth(token),
+        json={
+            "chat_id": "chat-1",
+            "message": "I want to talk to a real person, call me on 0300-1234567",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["ticket"] == {"ticket_id": "T-0001", "status": "open"}
+    api_logs = _read_logs(log_path)
+    assert any(
+        line.get("event") == "escalated"
+        and line.get("level") == "INFO"
+        and line.get("reason") == "asked_for_human"
+        and line.get("ticket_id") == "T-0001"
+        and line.get("customer_id") == "C-101"
+        for line in api_logs
+    )
+    assert any(
+        line.get("event") == "ticket_created"
+        and line.get("level") == "INFO"
+        and line.get("ticket_id") == "T-0001"
+        and line.get("reason") == "asked_for_human"
+        and line.get("priority") == "normal"
+        and line.get("customer_id") == "C-101"
+        for line in api_logs
+    )
+    for line in api_logs:
+        if line.get("event") in {
+            "ticket_created",
+            "ticket_updated",
+            "escalated",
+            "refund_paid",
+            "refund_ticket",
+        }:
+            assert line.get("customer_id") == "C-101"
+    api_raw = log_path.read_text(encoding="utf-8")
+    assert token not in api_raw
+    assert "fake-google-key-not-real" not in api_raw
+    assert "fake-pinecone-key-not-real" not in api_raw
+    assert "0300-1234567" not in api_raw
+    assert "[PHONE]" in api_raw
+
+    # T12-b: staff reply and status change log ticket_updated with customer_id.
+    cli_folder = _prepare_cli_workspace(tmp_path, "t12-cli")
+    db_path = cli_folder / "staff.db"
+    cli_desk = _desk(db_path)
+    created = cli_desk.create("C-102", "not_found", "Need help with my parcel")
+    assert created["ok"] is True
+    ticket_id = created["ticket_id"]
+    monkeypatch.setenv("DB_PATH", str(db_path))
+    monkeypatch.setenv("STORE_TODAY", TODAY)
+    monkeypatch.chdir(cli_folder)
+    from copilot.cli import main
+
+    assert main(["staff", "reply", ticket_id, "Your rider is on the way"]) == 0
+    cli_log_path = cli_folder / "logs" / "copilot.jsonl"
+    reply_logs = _read_logs(cli_log_path)
+    assert any(
+        line.get("event") == "ticket_updated"
+        and line.get("level") == "INFO"
+        and line.get("ticket_id") == ticket_id
+        and line.get("status") == "waiting_on_customer"
+        and line.get("customer_id") == "C-102"
+        for line in reply_logs
+    )
+
+    assert main(["staff", "status", ticket_id, "resolved"]) == 0
+    status_logs = _read_logs(cli_log_path)
+    assert any(
+        line.get("event") == "ticket_updated"
+        and line.get("level") == "INFO"
+        and line.get("ticket_id") == ticket_id
+        and line.get("status") == "resolved"
+        and line.get("customer_id") == "C-102"
+        for line in status_logs
+    )
+    cli_raw = cli_log_path.read_text(encoding="utf-8")
+    assert token not in cli_raw
+    assert "fake-google-key-not-real" not in cli_raw
+    assert "fake-pinecone-key-not-real" not in cli_raw
+    for line in status_logs:
+        if line.get("event") in {
+            "ticket_created",
+            "ticket_updated",
+            "escalated",
+            "refund_paid",
+            "refund_ticket",
+        }:
+            assert line.get("customer_id") == "C-102"

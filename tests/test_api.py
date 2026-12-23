@@ -954,3 +954,98 @@ def test_T9_reply_has_ticket_sentence(tmp_path: Path) -> None:
     assert "Our team replies within 24 hours." not in normal_body["reply"]
     assert "T-0001" not in normal_body["reply"]
     assert normal_desk.for_customer("C-101") == []
+
+
+def test_T13_customers_cannot_approve_or_change_status(tmp_path: Path) -> None:
+    folder = tmp_path / "t13"
+    desk = _ticket_desk(folder)
+    created = desk.create(
+        "C-101",
+        "refund_review",
+        "Refund review for QB-1001 item G-201",
+        category="refund",
+        priority="high",
+        order_id="QB-1001",
+        refund={"sku": "G-201", "amount": 2350, "refund_reason": "damaged"},
+    )
+    assert created["ok"] is True
+    assert created["ticket_id"] == "T-0001"
+
+    app = _make_app(
+        folder,
+        model=FakeChatModel(replies=[]),
+        desk=desk,
+        log_path=folder / "logs" / "copilot.jsonl",
+    )
+    client = TestClient(app)
+    token = _login(client, "C-101", "4567")
+    headers = _auth(token)
+
+    routes: dict[str, set[str]] = {}
+    for route in app.routes:
+        path = getattr(route, "path", "")
+        if path.startswith("/api/"):
+            routes.setdefault(path, set()).update(
+                getattr(route, "methods", set()) or set()
+            )
+    for path, methods in routes.items():
+        lower = path.lower()
+        assert "approve" not in lower
+        assert "reject" not in lower
+        assert "status" not in lower
+        if lower == "/api/tickets":
+            assert "GET" in methods
+            assert not ({"POST", "PUT", "PATCH", "DELETE"} & methods)
+
+    # T13-a: no endpoint approves/rejects or changes a ticket's status.
+    approve = client.post("/api/tickets/T-0001/approve", headers=headers)
+    assert approve.status_code == 404
+    reject = client.post(
+        "/api/tickets/T-0001/reject",
+        headers=headers,
+        json={"reason": "Item was used"},
+    )
+    assert reject.status_code == 404
+    status_post = client.post(
+        "/api/tickets/T-0001/status",
+        headers=headers,
+        json={"status": "resolved"},
+    )
+    assert status_post.status_code == 404
+    patch = client.patch(
+        "/api/tickets/T-0001",
+        headers=headers,
+        json={"status": "resolved"},
+    )
+    assert patch.status_code in (404, 405)
+    after_attempts = desk.get("T-0001")
+    assert after_attempts is not None
+    assert after_attempts["status"] == "open"
+    assert desk.get("T-0002") is None
+
+    # T13-c: tickets cannot be created, edited or deleted through the backend.
+    post_collection = client.post(
+        "/api/tickets",
+        headers=headers,
+        json={"customer_id": "C-101", "summary": "Injected ticket", "status": "open"},
+    )
+    assert post_collection.status_code == 405
+    put_item = client.put(
+        "/api/tickets/T-0001",
+        headers=headers,
+        json={"status": "closed"},
+    )
+    assert put_item.status_code in (404, 405)
+    delete_item = client.delete("/api/tickets/T-0001", headers=headers)
+    assert delete_item.status_code in (404, 405)
+
+    after_refusals = desk.get("T-0001")
+    assert after_refusals is not None
+    assert after_refusals["status"] == "open"
+    assert desk.get("T-0002") is None
+    listed = client.get("/api/tickets", headers=headers)
+    assert listed.status_code == 200
+    tickets = listed.json()["tickets"]
+    assert len(tickets) == 1
+    assert tickets[0]["ticket_id"] == "T-0001"
+    assert tickets[0]["status"] == "open"
