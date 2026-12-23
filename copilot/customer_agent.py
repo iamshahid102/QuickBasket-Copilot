@@ -124,7 +124,7 @@ def _build_tools(
         """Search QuickBasket help center pages for a customer question.
 
         Use this for policy, delivery, refund, payment and product help questions.
-        Input query is the customer's question text.
+        Pass the customer's full question text unchanged as the query.
         """
         result = search.search(query)
         if isinstance(result, dict) and result.get("error"):
@@ -331,6 +331,8 @@ def _customer_instructions() -> str:
         "Behaviour rules:\n"
         "- Answer help questions only from search_help results and name the source "
         'as "From: <source>".\n'
+        "- When you call search_help, pass the customer's full question text "
+        "unchanged as the query; do not shorten or rewrite it.\n"
         "- If search_help says not found, say that the help center has no answer "
         "and offer a ticket. Never guess.\n"
         "- Get every order fact from tools. Never invent an order, date, price or status.\n"

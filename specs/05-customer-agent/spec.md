@@ -1,7 +1,7 @@
 # Spec: Customer agent and backend
 
 - Feature: 05 Customer agent and backend (A1 to A12)
-- Status: Checked
+- Status: Done
 <!-- Draft = being written. Checked = you checked it against the brief. Done = merged. -->
 
 > A spec says WHAT and WHY. Do not write code, file names or libraries here.
@@ -146,3 +146,4 @@ The client is not available, so these are open points. Each row says what we ass
 ## 8. Change log
 - v1 (2026-12-22): first version (Draft), Phase 2 Feature 5, merged with the Phase 1 tech rules.
 - v2 (2026-12-22): Qdrant replaced by Pinecone in the docs; checked against brief and technical rules; Status Checked.
+- v3 (2026-12-23): implementation and tests complete; hand checks done through `TestClient` with `FakeDesk`, real model and Pinecone (`MIN_SCORE=0.7`) while Feature 6's `TicketDesk` is pending; full suite green; spec, plan, tasks and code agree; Status Done.
