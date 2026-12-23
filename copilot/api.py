@@ -13,12 +13,18 @@ from pydantic import BaseModel
 from copilot import config
 from copilot.customer_agent import (
     build_customer_agent,
+    chat_once,
     check_login,
     load_customers,
 )
 from copilot.knowledge import HelpSearch
 from copilot.logs import log_event
 from copilot.store import Store
+
+CHAT_ERROR_REPLY = (
+    "Sorry, something went wrong on our side. "
+    "Please try again, or I can create a ticket for you."
+)
 
 
 class LoginRequest(BaseModel):
@@ -62,6 +68,24 @@ def _default_desk() -> Any:
     from copilot.tickets import TicketDesk
 
     return TicketDesk(db_path=config._setting("DB_PATH"))
+
+
+def _append_ticket_sentence(reply: str, ticket: dict[str, Any]) -> str:
+    """End the reply with the ticket number, status and 24-hours sentence (T9)."""
+    ticket_id = str(ticket.get("ticket_id") or "")
+    if not ticket_id:
+        return reply
+    status = str(ticket.get("status") or "open")
+    base = reply.rstrip()
+    sentence = (
+        f"Ticket {ticket_id} is {status}. Our team replies within 24 hours."
+    )
+    if (
+        ticket_id in base
+        and base.endswith("Our team replies within 24 hours.")
+    ):
+        return base
+    return f"{base} {sentence}" if base else sentence
 
 
 def create_app(
@@ -181,7 +205,35 @@ def create_app(
         body: ChatRequest,
         customer_id: str = Depends(current_customer),
     ) -> dict[str, Any]:
-        """Send one customer chat message (A8, A9; completed in Task 7)."""
-        raise HTTPException(status_code=501, detail="Chat is not available yet.")
+        """Run one customer message, add the ticket sentence and never crash (A9, A11)."""
+        try:
+            result = chat_once(agent, customer_id, body.chat_id, body.message)
+        except Exception as exc:
+            log_event(
+                log_path,
+                "error",
+                level="ERROR",
+                customer_id=customer_id,
+                where="customer agent",
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            return {
+                "chat_id": body.chat_id,
+                "reply": CHAT_ERROR_REPLY,
+                "sources": [],
+                "ticket": None,
+            }
+
+        reply = str(result.get("reply") or CHAT_ERROR_REPLY)
+        sources = [str(item) for item in (result.get("sources") or [])]
+        ticket = result.get("ticket")
+        if isinstance(ticket, dict) and ticket.get("ticket_id"):
+            reply = _append_ticket_sentence(reply, ticket)
+        return {
+            "chat_id": body.chat_id,
+            "reply": reply,
+            "sources": sources,
+            "ticket": ticket if isinstance(ticket, dict) else None,
+        }
 
     return app

@@ -9,11 +9,12 @@ from pathlib import Path
 from typing import Any
 
 from langchain.agents import create_agent
+from langchain.agents.middleware import ToolErrorMiddleware
 from langchain.tools import ToolRuntime
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
-from copilot.logs import FALLBACK_REPLY
+from copilot.logs import FALLBACK_REPLY, LogMiddleware, log_event
 from copilot.store import Store, normalize_order_id
 
 CUSTOMER_TOOL_NAMES = [
@@ -114,17 +115,30 @@ def _build_tools(
     desk: Any,
     search: Any,
     customers: dict[str, dict[str, Any]],
+    log_path: str | Path,
 ) -> list[Any]:
     """Make the 8 customer tools closed over the given fake or real dependencies."""
 
     @tool
-    def search_help(query: str) -> str:
+    def search_help(query: str, runtime: ToolRuntime[CustomerContext]) -> str:
         """Search QuickBasket help center pages for a customer question.
 
         Use this for policy, delivery, refund, payment and product help questions.
         Input query is the customer's question text.
         """
-        return _result_text(search.search(query))
+        result = search.search(query)
+        if isinstance(result, dict) and result.get("error"):
+            config = getattr(runtime, "config", None) or {}
+            thread_id = (config.get("configurable") or {}).get("thread_id")
+            fields: dict[str, Any] = {
+                "customer_id": runtime.context.customer_id,
+                "where": "tool search_help",
+                "error": str(result["error"]),
+            }
+            if thread_id is not None:
+                fields["thread_id"] = thread_id
+            log_event(log_path, "error", level="ERROR", **fields)
+        return _result_text(result)
 
     @tool
     def get_my_orders(runtime: ToolRuntime[CustomerContext]) -> str:
@@ -333,6 +347,15 @@ def _customer_instructions() -> str:
     )
 
 
+def _on_tool_error(exc: Exception, request: Any) -> str:
+    """Give the model a short tool failure text without traceback or paths (R28)."""
+    tool_call = getattr(request, "tool_call", {}) or {}
+    tool_name = tool_call.get("name") or getattr(
+        getattr(request, "tool", None), "name", "tool"
+    )
+    return f"Tool {tool_name} failed with {type(exc).__name__}."
+
+
 def build_customer_agent(
     model: Any,
     store: Store,
@@ -343,14 +366,19 @@ def build_customer_agent(
     log_path: str | Path = "logs/copilot.jsonl",
 ) -> Any:
     """Build the customer agent with the 8 tools and customer context (A3-A6)."""
-    tools = _build_tools(store, desk, search, customers)
+    tools = _build_tools(store, desk, search, customers, log_path)
     saver = checkpointer if checkpointer is not None else InMemorySaver()
+    middleware = [
+        LogMiddleware(log_path),
+        ToolErrorMiddleware(_on_tool_error),
+    ]
     return create_agent(
         model=model,
         tools=tools,
         system_prompt=_customer_instructions(),
         context_schema=CustomerContext,
         checkpointer=saver,
+        middleware=middleware,
     )
 
 
