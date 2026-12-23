@@ -1,13 +1,16 @@
-"""Settings and the chat model for the copilot."""
+"""Settings, chat model, embeddings and Pinecone client for the copilot."""
 
 from __future__ import annotations
 
 import os
+import sys
 
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 from langchain_core.rate_limiters import InMemoryRateLimiter
+from langchain_google_genai import GoogleGenerativeAIEmbeddings
+from pinecone import Pinecone
 
 
 def _setting(name: str) -> str:
@@ -19,6 +22,28 @@ def _setting(name: str) -> str:
             f"Missing setting {name}. Copy .env.example to .env and set {name}."
         )
     return value
+
+
+def _int_setting(name: str) -> int:
+    """Read one setting as a positive whole number."""
+    raw = _setting(name)
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise RuntimeError(f"{name} must be a whole number, like 768.") from exc
+    if value <= 0:
+        raise RuntimeError(f"{name} must be greater than 0.")
+    return value
+
+
+def _safe_error_text(exc: Exception) -> str:
+    """Hide configured API keys from an error message printed by a check."""
+    text = str(exc)
+    for name in ("GOOGLE_API_KEY", "PINECONE_API_KEY"):
+        secret = os.getenv(name, "").strip()
+        if secret:
+            text = text.replace(secret, "[hidden]")
+    return text
 
 
 def store_today() -> str:
@@ -60,14 +85,56 @@ def get_model() -> BaseChatModel:
     )
 
 
-def main() -> int:
-    """Make one real call to the model and print its reply."""
+def get_embeddings() -> GoogleGenerativeAIEmbeddings:
+    """Create the embedding model and dimension named in the settings."""
+    api_key = _setting("GOOGLE_API_KEY")
+    model_name = _setting("EMBEDDING_MODEL")
+    if model_name.startswith("fastembed:"):
+        raise RuntimeError(
+            "FastEmbed is the backup embedding model and is not installed. "
+            "Use a Gemini embedding model in EMBEDDING_MODEL."
+        )
+    return GoogleGenerativeAIEmbeddings(
+        model=model_name,
+        api_key=api_key,
+        output_dimensionality=_int_setting("EMBEDDING_DIM"),
+    )
+
+
+def get_vector_client() -> Pinecone:
+    """Create a Pinecone client from the API key in the settings."""
+    return Pinecone(api_key=_setting("PINECONE_API_KEY"))
+
+
+def _check_rag() -> int:
+    """Check one embedding call and the Pinecone connection."""
+    try:
+        embeddings = get_embeddings()
+        vector = embeddings.embed_query("QuickBasket help center check")
+        client = get_vector_client()
+        list(client.list_indexes())
+        print(f"Embedding length: {len(vector)}")
+        print("Pinecone OK")
+    except Exception as exc:
+        print(f"RAG check failed: {_safe_error_text(exc)}")
+        return 1
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the model check, or the RAG check with the 'rag' argument."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args:
+        if args[0] == "rag":
+            return _check_rag()
+        print("Usage: python -m copilot.config [rag]")
+        return 1
     try:
         model = get_model()
         reply = model.invoke("Say hello to the QuickBasket support team in one short sentence.")
         print(reply.text)
     except Exception as exc:
-        print(f"Model check failed: {exc}")
+        print(f"Model check failed: {_safe_error_text(exc)}")
         return 1
     return 0
 
