@@ -105,3 +105,4 @@ Cutoff tests with exact scores (0.60, 0.599, 0.65, 0.59) use a small stub Pineco
 - **No local vector database**: tests must never call Pinecone. Always pass `fake_pinecone()` (or a stub client) to `build_index`/`HelpSearch` in tests; real Pinecone only in the hand check and E1.
 - **Namespace isolation**: only the configured namespace is cleared by rebuild; tests prove another namespace keeps its vectors.
 - **Metadata size limits**: keep chunk text and metadata well below Pinecone's metadata size limit (800-character chunks are small). Check the current limit in the Pinecone docs.
+- **Cutoff with real embeddings**: with the default `0.6`, the hand-check question "Do you have a shop in Lahore?" scored 0.6787 and was returned. The local `.env` uses `MIN_SCORE=0.7` for the Feature 4 hand checks; confirm the final value with evals E1/E2.

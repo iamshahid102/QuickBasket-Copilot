@@ -257,6 +257,35 @@ def _run_triage(text: str) -> int:
     return 0
 
 
+def _run_rebuild() -> int:
+    """Rebuild the help center Pinecone index from the help pages (K5)."""
+    from copilot import config
+    from copilot.knowledge import build_index
+
+    try:
+        embeddings = config.get_embeddings()
+        client = config.get_vector_client()
+        index_name = config._setting("PINECONE_INDEX")
+        namespace = config._setting("PINECONE_NAMESPACE")
+    except RuntimeError as exc:
+        print(config._safe_error_text(exc))
+        return 1
+
+    try:
+        result = build_index(
+            client=client,
+            embeddings=embeddings,
+            index=index_name,
+            namespace=namespace,
+        )
+    except Exception as exc:
+        print(f"Help index rebuild failed: {config._safe_error_text(exc)}")
+        return 1
+
+    print(f"Help index rebuilt: {result['pages']} pages, {result['chunks']} chunks")
+    return 0
+
+
 def _run_chat() -> int:
     """Start the real terminal chat with the configured model."""
     from copilot.agent import build_agent
@@ -287,7 +316,9 @@ def main(argv: list[str] | None = None) -> int:
     """Run the chat, triage or logs command (R19, R27, L8)."""
     args = list(sys.argv[1:] if argv is None else argv)
     if not args:
-        print('Usage: python -m copilot.cli chat | triage "message" | logs | logs --last 20')
+        print(
+            'Usage: python -m copilot.cli chat | triage "message" | logs | logs --last 20 | rebuild-index'
+        )
         return 1
     command = args[0]
     if command == "chat":
@@ -305,7 +336,11 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             return _show_last(path, count)
         return _show_summary(path)
-    print('Usage: python -m copilot.cli chat | triage "message" | logs | logs --last 20')
+    if command == "rebuild-index":
+        return _run_rebuild()
+    print(
+        'Usage: python -m copilot.cli chat | triage "message" | logs | logs --last 20 | rebuild-index'
+    )
     return 1
 
 
