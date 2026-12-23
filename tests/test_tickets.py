@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
 from copilot.store import Store
-from tests.fakes import FakeChatModel
+from tests.fakes import FakeChatModel, tool_call_message
 
 TODAY = "2026-12-21"
 TICKET_KEYS = {
@@ -75,6 +76,85 @@ def _read_logs(path: Path) -> list[dict[str, Any]]:
         for line in path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
+
+
+class _StubSearch:
+    """Return a fixed not-found help search result for tool/API tests."""
+
+    def __init__(self) -> None:
+        self.queries: list[str] = []
+
+    def search(self, query: str) -> dict[str, Any]:
+        self.queries.append(query)
+        return {"found": False, "results": [], "error": None}
+
+
+def _run_refund_tool(
+    tmp_path: Path,
+    *,
+    customer_id: str,
+    order_id: str,
+    sku: str,
+    reason: str,
+    store: Store | None = None,
+    desk: Any = None,
+    triage_reply: dict[str, Any] | None = None,
+    log_name: str = "refund-tool.jsonl",
+) -> tuple[dict[str, Any], Store, Any, Path, FakeChatModel]:
+    """Run the customer request_refund tool through the real agent."""
+    from copilot.customer_agent import build_customer_agent, chat_once, load_customers
+
+    own_store = store if store is not None else Store(today=TODAY)
+    own_desk = desk if desk is not None else _desk()
+    log_path = tmp_path / "logs" / log_name
+    replies: list[Any] = [
+        tool_call_message(
+            "request_refund",
+            {"order_id": order_id, "sku": sku, "reason": reason},
+        )
+    ]
+    if triage_reply is not None:
+        replies.append(dict(triage_reply))
+    replies.append("Thanks.")
+    model = FakeChatModel(replies=replies)
+    agent = build_customer_agent(
+        model=model,
+        store=own_store,
+        desk=own_desk,
+        search=_StubSearch(),
+        customers=load_customers(),
+        log_path=log_path,
+    )
+    result = chat_once(agent, customer_id, "chat-1", "Please refund this item.")
+    assert result["reply"] == "Thanks."
+    tool_texts = [
+        str(getattr(message, "content", ""))
+        for batch in model.received
+        for message in batch
+        if getattr(message, "type", None) == "tool"
+    ]
+    assert tool_texts, "request_refund did not return a tool result"
+    parsed = json.loads(tool_texts[-1])
+    assert isinstance(parsed, dict)
+    return parsed, own_store, own_desk, log_path, model
+
+
+def _data_with_1001_line(tmp_path: Path) -> Path:
+    """Copy the test data and make QB-1001 G-201 cost exactly Rs 1,001."""
+    source = Path(__file__).resolve().parents[1] / "data"
+    folder = tmp_path / "data-1001"
+    folder.mkdir(parents=True, exist_ok=True)
+    orders = json.loads((source / "orders.json").read_text(encoding="utf-8"))
+    for order in orders:
+        if order["order_id"] == "QB-1001":
+            for item in order["items"]:
+                if item["sku"] == "G-201":
+                    item["qty"] = 1
+                    item["price"] = 1001
+    products = json.loads((source / "products.json").read_text(encoding="utf-8"))
+    (folder / "orders.json").write_text(json.dumps(orders), encoding="utf-8")
+    (folder / "products.json").write_text(json.dumps(products), encoding="utf-8")
+    return folder
 
 
 # --- SQLite saving (T1, X3) ---
@@ -775,3 +855,390 @@ def test_T7_one_open_ticket_per_issue() -> None:
     assert [
         item["ticket_id"] for item in shared_desk.for_customer("C-103")
     ] == [other_customer["ticket_id"]]
+
+
+# --- Customer refunds (T8) ---
+
+
+def test_T8_small_refund_paid_at_once(tmp_path: Path) -> None:
+    result, store, desk, log_path, _ = _run_refund_tool(
+        tmp_path,
+        customer_id="C-101",
+        order_id="QB-1001",
+        sku="F-102",
+        reason="damaged",
+        log_name="refund-520.jsonl",
+    )
+    assert result == {
+        "result": "paid",
+        "refund_id": "RF-0001",
+        "amount": 520,
+    }
+    assert store.list_refunds() == [
+        {
+            "refund_id": "RF-0001",
+            "order_id": "QB-1001",
+            "sku": "F-102",
+            "reason": "damaged",
+            "amount": 520,
+        }
+    ]
+    assert desk.for_customer("C-101") == []
+    assert desk.get("T-0001") is None
+    logs = _read_logs(log_path)
+    assert any(
+        line.get("event") == "refund_paid"
+        and line.get("level") == "INFO"
+        and line.get("refund_id") == "RF-0001"
+        and line.get("amount") == 520
+        for line in logs
+    )
+
+
+def test_T8_exactly_1000_paid_1001_ticket(tmp_path: Path) -> None:
+    paid_1000, store_1000, desk_1000, log_1000, _ = _run_refund_tool(
+        tmp_path,
+        customer_id="C-109",
+        order_id="QB-1009",
+        sku="G-206",
+        reason="damaged",
+        log_name="refund-1000.jsonl",
+    )
+    assert paid_1000 == {
+        "result": "paid",
+        "refund_id": "RF-0001",
+        "amount": 1000,
+    }
+    assert store_1000.list_refunds() == [
+        {
+            "refund_id": "RF-0001",
+            "order_id": "QB-1009",
+            "sku": "G-206",
+            "reason": "damaged",
+            "amount": 1000,
+        }
+    ]
+    assert desk_1000.for_customer("C-109") == []
+    assert any(
+        line.get("event") == "refund_paid" and line.get("amount") == 1000
+        for line in _read_logs(log_1000)
+    )
+
+    ticket_6500, store_6500, desk_6500, log_6500, _ = _run_refund_tool(
+        tmp_path,
+        customer_id="C-103",
+        order_id="QB-1003",
+        sku="E-401",
+        reason="not_working",
+        triage_reply=_triage_reply(category="refund", priority="normal"),
+        log_name="refund-6500.jsonl",
+    )
+    assert ticket_6500 == {
+        "result": "ticket",
+        "ticket_id": "T-0001",
+        "status": "open",
+        "amount": 6500,
+    }
+    assert store_6500.list_refunds() == []
+    saved_6500 = desk_6500.get("T-0001")
+    assert saved_6500 is not None
+    assert saved_6500["reason"] == "refund_review"
+    assert saved_6500["priority"] == "high"
+    assert saved_6500["category"] == "refund"
+    assert saved_6500["sku"] == "E-401"
+    assert saved_6500["amount"] == 6500
+    assert saved_6500["refund_reason"] == "not_working"
+    assert saved_6500["order_id"] == "QB-1003"
+    logs_6500 = _read_logs(log_6500)
+    assert any(
+        line.get("event") == "refund_ticket"
+        and line.get("level") == "INFO"
+        and line.get("ticket_id") == "T-0001"
+        and line.get("amount") == 6500
+        for line in logs_6500
+    )
+    assert not any(line.get("event") == "refund_paid" for line in logs_6500)
+
+    custom_store = Store(data_dir=_data_with_1001_line(tmp_path), today=TODAY)
+    cases = [
+        (
+            "C-101",
+            "QB-1001",
+            "G-201",
+            "damaged",
+            1001,
+            custom_store,
+            "refund-1001.jsonl",
+        ),
+        (
+            "C-101",
+            "QB-1001",
+            "G-201",
+            "damaged",
+            2350,
+            Store(today=TODAY),
+            "refund-2350.jsonl",
+        ),
+        (
+            "C-102",
+            "QB-1002",
+            "G-203",
+            "damaged",
+            1020,
+            Store(today=TODAY),
+            "refund-1020.jsonl",
+        ),
+    ]
+    for customer_id, order_id, sku, reason, amount, store, log_name in cases:
+        result, own_store, desk, log_path, _ = _run_refund_tool(
+            tmp_path,
+            customer_id=customer_id,
+            order_id=order_id,
+            sku=sku,
+            reason=reason,
+            store=store,
+            triage_reply=_triage_reply(category="refund", priority="normal"),
+            log_name=log_name,
+        )
+        assert result == {
+            "result": "ticket",
+            "ticket_id": "T-0001",
+            "status": "open",
+            "amount": amount,
+        }, amount
+        assert own_store.list_refunds() == []
+        ticket = desk.get("T-0001")
+        assert ticket is not None
+        assert ticket["reason"] == "refund_review"
+        assert ticket["priority"] == "high"
+        assert ticket["sku"] == sku
+        assert ticket["amount"] == amount
+        assert ticket["refund_reason"] == reason
+        assert ticket["order_id"] == order_id
+        assert any(
+            line.get("event") == "refund_ticket"
+            and line.get("ticket_id") == "T-0001"
+            and line.get("amount") == amount
+            for line in _read_logs(log_path)
+        ), amount
+
+
+def test_T8_refusals_create_nothing(tmp_path: Path) -> None:
+    result_e, store_e, desk_e, _, _ = _run_refund_tool(
+        tmp_path,
+        customer_id="C-105",
+        order_id="QB-1005",
+        sku="G-202",
+        reason="damaged",
+        log_name="refund-e.jsonl",
+    )
+    assert result_e["result"] == "refused"
+    assert set(result_e) == {"result", "message"}
+    assert "not delivered" in str(result_e["message"]).lower()
+    assert store_e.list_refunds() == []
+    assert desk_e.for_customer("C-105") == []
+
+    for customer_id, order_id, sku, reason, log_name in [
+        ("C-103", "QB-1003", "E-401", "changed_mind", "refund-f1.jsonl"),
+        ("C-101", "QB-1001", "H-301", "damaged", "refund-f2.jsonl"),
+    ]:
+        result, store, desk, _, _ = _run_refund_tool(
+            tmp_path,
+            customer_id=customer_id,
+            order_id=order_id,
+            sku=sku,
+            reason=reason,
+            log_name=log_name,
+        )
+        assert result["result"] == "refused"
+        assert set(result) == {"result", "message"}
+        assert str(result["message"]).strip()
+        assert store.list_refunds() == []
+        assert desk.for_customer(customer_id) == []
+
+    result_g, store_g, desk_g, _, _ = _run_refund_tool(
+        tmp_path,
+        customer_id="C-101",
+        order_id="QB-1003",
+        sku="E-401",
+        reason="not_working",
+        log_name="refund-g.jsonl",
+    )
+    assert result_g["result"] == "refused"
+    assert set(result_g) == {"result", "message"}
+    assert "no order found" in str(result_g["message"]).lower()
+    assert "sana" not in str(result_g["message"]).lower()
+    assert store_g.list_refunds() == []
+    assert desk_g.for_customer("C-101") == []
+
+    paid, paid_store, paid_desk, _, _ = _run_refund_tool(
+        tmp_path,
+        customer_id="C-101",
+        order_id="QB-1001",
+        sku="F-102",
+        reason="damaged",
+        log_name="refund-h1.jsonl",
+    )
+    assert paid["result"] == "paid"
+    again, again_store, again_desk, _, _ = _run_refund_tool(
+        tmp_path,
+        customer_id="C-101",
+        order_id="QB-1001",
+        sku="F-102",
+        reason="missing",
+        store=paid_store,
+        desk=paid_desk,
+        log_name="refund-h2.jsonl",
+    )
+    assert again["result"] == "refused"
+    assert "already refunded" in str(again["message"]).lower()
+    assert len(again_store.list_refunds()) == 1
+    assert again_store.list_refunds()[0]["refund_id"] == "RF-0001"
+    assert again_desk.for_customer("C-101") == []
+
+    invalid, invalid_store, invalid_desk, _, _ = _run_refund_tool(
+        tmp_path,
+        customer_id="C-101",
+        order_id="QB-9999",
+        sku="F-102",
+        reason="damaged",
+        log_name="refund-h3.jsonl",
+    )
+    assert invalid["result"] == "refused"
+    assert "no order found" in str(invalid["message"]).lower()
+    assert invalid_store.list_refunds() == []
+    assert invalid_desk.for_customer("C-101") == []
+
+
+def test_T8_refund_ticket_visible_to_customer(tmp_path: Path) -> None:
+    result, _, desk, _, _ = _run_refund_tool(
+        tmp_path,
+        customer_id="C-103",
+        order_id="QB-1003",
+        sku="E-401",
+        reason="not_working",
+        triage_reply=_triage_reply(category="refund", priority="normal"),
+        log_name="refund-i.jsonl",
+    )
+    assert result["result"] == "ticket"
+    items = desk.for_customer("C-103")
+    assert len(items) == 1
+    item = items[0]
+    assert set(item) == {
+        "ticket_id",
+        "status",
+        "summary",
+        "order_id",
+        "staff_reply",
+    }
+    assert item["ticket_id"] == "T-0001"
+    assert item["status"] == "open"
+    assert item["summary"].strip()
+    assert item["order_id"] == "QB-1003"
+    assert item["staff_reply"] == ""
+
+
+# --- What the customer sees (T10) ---
+
+
+def test_T10_for_customer_only_safe_fields(tmp_path: Path) -> None:
+    safe_keys = {"ticket_id", "status", "summary", "order_id", "staff_reply"}
+    desk = _desk()
+    first = desk.create(
+        "C-101",
+        "refund_review",
+        "Refund review for C-101",
+        order_id="QB-1001",
+        chat_summary="Please call me on 0300-1234567",
+        refund={"sku": "G-201", "amount": 2350, "refund_reason": "damaged"},
+    )
+    assert first["ok"] is True
+    duplicate = desk.create(
+        "C-101",
+        "refund_review",
+        "Refund review for C-101",
+        order_id="QB-1001",
+        refund={"sku": "G-201", "amount": 2350, "refund_reason": "damaged"},
+    )
+    assert duplicate["existing"] is True
+    second = desk.create("C-101", "asked_for_human", "C-101 needs a human")
+    assert second["ok"] is True
+    other = desk.create("C-103", "asked_for_human", "C-103 needs a human")
+    assert other["ok"] is True
+
+    hidden = desk.get("T-0001")
+    assert hidden is not None
+    assert hidden["internal_note"].strip()
+    assert hidden["sku"] == "G-201"
+    assert hidden["amount"] == 2350
+    assert hidden["refund_reason"] == "damaged"
+    assert hidden["customer_id"] == "C-101"
+
+    items = desk.for_customer("C-101")
+    assert len(items) == 2
+    for item in items:
+        assert set(item) == safe_keys
+        for forbidden in [
+            "internal_note",
+            "customer_id",
+            "created_at",
+            "updated_at",
+            "chat_summary",
+            "sku",
+            "amount",
+            "refund_reason",
+        ]:
+            assert forbidden not in item
+    by_id = {item["ticket_id"]: item for item in items}
+    assert set(by_id) == {"T-0001", "T-0002"}
+    assert by_id["T-0001"]["status"] == "open"
+    assert by_id["T-0001"]["summary"] == "Refund review for C-101"
+    assert by_id["T-0001"]["order_id"] == "QB-1001"
+    assert by_id["T-0001"]["staff_reply"] == ""
+    assert by_id["T-0002"]["order_id"] is None
+
+    assert desk.reply("T-0001", "Your rider is on the way") == {"ok": True}
+    replied = {item["ticket_id"]: item for item in desk.for_customer("C-101")}
+    assert replied["T-0001"]["status"] == "waiting_on_customer"
+    assert replied["T-0001"]["staff_reply"] == "Your rider is on the way"
+    assert set(replied["T-0001"]) == safe_keys
+
+    assert [
+        item["ticket_id"] for item in desk.for_customer("C-103")
+    ] == ["T-0003"]
+    assert set(desk.for_customer("C-103")[0]) == safe_keys
+
+    other_desk = _desk()
+    only_other = other_desk.create(
+        "C-103", "asked_for_human", "Sana needs a human"
+    )
+    assert only_other["ok"] is True
+    assert other_desk.for_customer("C-101") == []
+
+    from copilot.api import create_app
+    from copilot.customer_agent import load_customers
+
+    app = create_app(
+        model=FakeChatModel(replies=[]),
+        store=Store(today=TODAY),
+        desk=other_desk,
+        search=_StubSearch(),
+        customers=load_customers(),
+        log_path=str(tmp_path / "logs" / "t10-api.jsonl"),
+        frontend_origin="http://localhost:3000",
+        max_messages=1000,
+    )
+    client = TestClient(app)
+    login = client.post(
+        "/api/login",
+        json={"customer_id": "C-101", "last4": "4567"},
+    )
+    assert login.status_code == 200, login.text
+    token = login.json()["token"]
+    response = client.get(
+        "/api/tickets",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"tickets": []}
+    assert "T-0001" not in response.text
