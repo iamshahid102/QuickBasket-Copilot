@@ -21,10 +21,11 @@ FALLBACK_REPLY = "Sorry, something went wrong. Please try again."
 
 
 def _clean_text(text: str) -> str:
-    """Remove the API key value and hide personal data in text (L4)."""
-    secret = os.getenv("GOOGLE_API_KEY", "").strip()
-    if secret:
-        text = text.replace(secret, "[KEY]")
+    """Remove API key values and hide personal data in text (L4)."""
+    for name in ("GOOGLE_API_KEY", "PINECONE_API_KEY"):
+        secret = os.getenv(name, "").strip()
+        if secret:
+            text = text.replace(secret, "[KEY]")
     return mask_pii(text)
 
 
@@ -151,6 +152,13 @@ def _current_thread_id() -> str | None:
     return configurable.get("thread_id")
 
 
+def _context_customer_id(runtime: Any) -> str | None:
+    """Read the logged-in customer ID from an agent runtime context, if present."""
+    context = getattr(runtime, "context", None)
+    value = getattr(context, "customer_id", None)
+    return value if isinstance(value, str) and value else None
+
+
 class LogMiddleware(AgentMiddleware):
     """Log one chat turn and every tool call, including broken tools (L3 to L5)."""
 
@@ -158,10 +166,18 @@ class LogMiddleware(AgentMiddleware):
         super().__init__()
         self.log_path = Path(log_path)
 
-    def _write(self, event: str, thread_id: str | None = None, **fields: Any) -> None:
+    def _write(
+        self,
+        event: str,
+        thread_id: str | None = None,
+        customer_id: str | None = None,
+        **fields: Any,
+    ) -> None:
         chat_id = thread_id if thread_id is not None else _current_thread_id()
         if chat_id is not None:
             fields["thread_id"] = chat_id
+        if customer_id is not None:
+            fields["customer_id"] = customer_id
         log_event(self.log_path, event, **fields)
 
     def before_agent(self, state: dict[str, Any], runtime: Any) -> dict[str, Any] | None:
@@ -170,7 +186,12 @@ class LogMiddleware(AgentMiddleware):
             last = messages[-1]
             if getattr(last, "type", None) == "human":
                 text = _content_text(last)
-                self._write("message_in", text=text, chars=len(text))
+                self._write(
+                    "message_in",
+                    customer_id=_context_customer_id(runtime),
+                    text=text,
+                    chars=len(text),
+                )
         return None
 
     def after_agent(self, state: dict[str, Any], runtime: Any) -> dict[str, Any] | None:
@@ -181,7 +202,11 @@ class LogMiddleware(AgentMiddleware):
                 text = _content_text(last)
                 if not text.strip():
                     text = FALLBACK_REPLY
-                self._write("message_out", text=text)
+                self._write(
+                    "message_out",
+                    customer_id=_context_customer_id(runtime),
+                    text=text,
+                )
         return None
 
     def wrap_tool_call(self, request: Any, handler: Any) -> Any:
@@ -189,6 +214,7 @@ class LogMiddleware(AgentMiddleware):
         tool_name = tool_call.get("name") or getattr(getattr(request, "tool", None), "name", "tool")
         args = tool_call.get("args") or {}
         runtime = getattr(request, "runtime", None)
+        customer_id = _context_customer_id(runtime)
         config = getattr(runtime, "config", None) or {}
         thread_id = (config.get("configurable") or {}).get("thread_id") or _current_thread_id()
         started = time.perf_counter()
@@ -196,10 +222,19 @@ class LogMiddleware(AgentMiddleware):
             result = handler(request)
         except Exception as exc:
             ms = max(0, int((time.perf_counter() - started) * 1000))
-            self._write("tool_call", thread_id, tool=tool_name, args=args, ok=False, ms=ms)
+            self._write(
+                "tool_call",
+                thread_id,
+                customer_id,
+                tool=tool_name,
+                args=args,
+                ok=False,
+                ms=ms,
+            )
             self._write(
                 "error",
                 thread_id,
+                customer_id,
                 where=f"tool {tool_name}",
                 error=f"{type(exc).__name__}: {exc}",
             )
@@ -207,7 +242,21 @@ class LogMiddleware(AgentMiddleware):
 
         ms = max(0, int((time.perf_counter() - started) * 1000))
         failed = isinstance(result, ToolMessage) and getattr(result, "status", None) == "error"
-        self._write("tool_call", thread_id, tool=tool_name, args=args, ok=not failed, ms=ms)
+        self._write(
+            "tool_call",
+            thread_id,
+            customer_id,
+            tool=tool_name,
+            args=args,
+            ok=not failed,
+            ms=ms,
+        )
         if failed:
-            self._write("error", thread_id, where=f"tool {tool_name}", error=str(result.content))
+            self._write(
+                "error",
+                thread_id,
+                customer_id,
+                where=f"tool {tool_name}",
+                error=str(result.content),
+            )
         return result

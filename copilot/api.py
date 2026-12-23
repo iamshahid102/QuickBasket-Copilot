@@ -1,0 +1,239 @@
+"""FastAPI backend for the QuickBasket customer assistant (A1, A2, A8-A12)."""
+
+from __future__ import annotations
+
+import secrets
+from pathlib import Path
+from typing import Any
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+from copilot import config
+from copilot.customer_agent import (
+    build_customer_agent,
+    chat_once,
+    check_login,
+    load_customers,
+)
+from copilot.knowledge import HelpSearch
+from copilot.logs import log_event
+from copilot.store import Store
+
+CHAT_ERROR_REPLY = (
+    "Sorry, something went wrong on our side. "
+    "Please try again, or I can create a ticket for you."
+)
+
+
+class LoginRequest(BaseModel):
+    """Login body with the customer ID and phone last 4 digits (A1)."""
+
+    customer_id: Any
+    last4: Any
+
+
+class ChatRequest(BaseModel):
+    """Chat body for one customer message (A8, A9)."""
+
+    chat_id: str
+    message: str
+
+
+def _bearer_token(authorization: str | None) -> str | None:
+    """Return the token from an Authorization: Bearer header, if valid."""
+    if not authorization:
+        return None
+    scheme, separator, token = authorization.partition(" ")
+    if not separator or scheme.lower() != "bearer":
+        return None
+    token = token.strip()
+    return token or None
+
+
+def _default_search() -> HelpSearch:
+    """Build the help search from backend settings."""
+    return HelpSearch(
+        config.get_vector_client(),
+        config.get_embeddings(),
+        index=config._setting("PINECONE_INDEX"),
+        namespace=config._setting("PINECONE_NAMESPACE"),
+        min_score=float(config._setting("MIN_SCORE")),
+    )
+
+
+def _default_desk() -> Any:
+    """Build the SQLite ticket desk from backend settings."""
+    from copilot.tickets import TicketDesk
+
+    return TicketDesk(db_path=config._setting("DB_PATH"))
+
+
+def _append_ticket_sentence(reply: str, ticket: dict[str, Any]) -> str:
+    """End the reply with the ticket number, status and 24-hours sentence (T9)."""
+    ticket_id = str(ticket.get("ticket_id") or "")
+    if not ticket_id:
+        return reply
+    status = str(ticket.get("status") or "open")
+    base = reply.rstrip()
+    sentence = (
+        f"Ticket {ticket_id} is {status}. Our team replies within 24 hours."
+    )
+    if (
+        ticket_id in base
+        and base.endswith("Our team replies within 24 hours.")
+    ):
+        return base
+    return f"{base} {sentence}" if base else sentence
+
+
+def create_app(
+    model: Any = None,
+    store: Any = None,
+    desk: Any = None,
+    search: Any = None,
+    customers: dict[str, dict[str, Any]] | None = None,
+    log_path: str | Path = "logs/copilot.jsonl",
+    frontend_origin: str | None = None,
+    max_messages: int | None = None,
+) -> FastAPI:
+    """Create a FastAPI app with its own sessions, rate state and agent."""
+    own_model = model if model is not None else config.get_model()
+    own_store = store if store is not None else Store(today=config.store_today())
+    own_desk = desk if desk is not None else _default_desk()
+    own_search = search if search is not None else _default_search()
+    own_customers = customers if customers is not None else load_customers()
+    own_origin = (
+        frontend_origin
+        if frontend_origin is not None
+        else config._setting("FRONTEND_ORIGIN")
+    )
+    own_max_messages = (
+        max_messages
+        if max_messages is not None
+        else config._int_setting("MAX_MESSAGES_PER_10_MIN")
+    )
+
+    sessions: dict[str, str] = {}
+    agent = build_customer_agent(
+        model=own_model,
+        store=own_store,
+        desk=own_desk,
+        search=own_search,
+        customers=own_customers,
+        log_path=log_path,
+    )
+
+    app = FastAPI(title="QuickBasket Customer Assistant")
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[own_origin],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    app.state.sessions = sessions
+    app.state.max_messages = own_max_messages
+    app.state.agent = agent
+
+    def require_token(request: Request) -> str:
+        """Return the app's valid session token from the request header (A2)."""
+        token = _bearer_token(request.headers.get("authorization"))
+        if token is None or token not in sessions:
+            raise HTTPException(status_code=401, detail="Not authenticated.")
+        return token
+
+    def current_customer(token: str = Depends(require_token)) -> str:
+        """Return the logged-in customer ID for a valid bearer token (A2, A3)."""
+        return sessions[token]
+
+    @app.get("/api/health")
+    def health() -> dict[str, str]:
+        """Return the public backend health check (A8)."""
+        return {"status": "ok"}
+
+    @app.post("/api/login")
+    def login(body: LoginRequest) -> dict[str, str]:
+        """Log in with customer ID and last 4 phone digits (A1, A2)."""
+        raw_id = body.customer_id
+        shown_id = raw_id.strip() if isinstance(raw_id, str) else raw_id
+        if not check_login(own_customers, raw_id, body.last4):
+            log_event(
+                log_path,
+                "login",
+                level="WARNING",
+                customer_id=shown_id,
+                ok=False,
+            )
+            raise HTTPException(
+                status_code=401,
+                detail="Wrong customer ID or digits.",
+            )
+
+        customer_id = raw_id.strip()
+        token = secrets.token_urlsafe(32)
+        sessions[token] = customer_id
+        customer = own_customers[customer_id]
+        log_event(
+            log_path,
+            "login",
+            level="INFO",
+            customer_id=customer_id,
+            ok=True,
+        )
+        return {
+            "token": token,
+            "customer_id": customer_id,
+            "name": str(customer.get("name", "")),
+        }
+
+    @app.post("/api/logout")
+    def logout(token: str = Depends(require_token)) -> dict[str, bool]:
+        """Stop the current bearer token from working (A2)."""
+        sessions.pop(token, None)
+        return {"ok": True}
+
+    @app.get("/api/tickets")
+    def tickets(
+        customer_id: str = Depends(current_customer),
+    ) -> dict[str, Any]:
+        """List only the logged-in customer's tickets (A8)."""
+        return {"tickets": own_desk.for_customer(customer_id)}
+
+    @app.post("/api/chat")
+    def chat(
+        body: ChatRequest,
+        customer_id: str = Depends(current_customer),
+    ) -> dict[str, Any]:
+        """Run one customer message, add the ticket sentence and never crash (A9, A11)."""
+        try:
+            result = chat_once(agent, customer_id, body.chat_id, body.message)
+        except Exception as exc:
+            log_event(
+                log_path,
+                "error",
+                level="ERROR",
+                customer_id=customer_id,
+                where="customer agent",
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            return {
+                "chat_id": body.chat_id,
+                "reply": CHAT_ERROR_REPLY,
+                "sources": [],
+                "ticket": None,
+            }
+
+        reply = str(result.get("reply") or CHAT_ERROR_REPLY)
+        sources = [str(item) for item in (result.get("sources") or [])]
+        ticket = result.get("ticket")
+        if isinstance(ticket, dict) and ticket.get("ticket_id"):
+            reply = _append_ticket_sentence(reply, ticket)
+        return {
+            "chat_id": body.chat_id,
+            "reply": reply,
+            "sources": sources,
+            "ticket": ticket if isinstance(ticket, dict) else None,
+        }
+
+    return app
