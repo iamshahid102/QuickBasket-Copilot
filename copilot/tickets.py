@@ -151,7 +151,7 @@ class TicketDesk:
         self.db_path = str(db_path)
         self._memory_conn: sqlite3.Connection | None = None
         if self.db_path == ":memory:":
-            self._memory_conn = sqlite3.connect(":memory:")
+            self._memory_conn = sqlite3.connect(":memory:", check_same_thread=False)
             self._memory_conn.row_factory = sqlite3.Row
         else:
             parent = Path(self.db_path).expanduser().parent

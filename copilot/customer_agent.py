@@ -16,6 +16,9 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from copilot.logs import FALLBACK_REPLY, LogMiddleware, log_event
 from copilot.store import Store, normalize_order_id
+from copilot.tickets import REASONS, create_with_triage
+
+AUTO_REFUND_LIMIT = 1000
 
 CUSTOMER_TOOL_NAMES = [
     "search_help",
@@ -110,12 +113,22 @@ def _last_ai_text(messages: list[Any]) -> str:
     return ""
 
 
+def _supports_triage(desk: Any, model: Any) -> bool:
+    """Return True when the desk and model support the T6 triage helper."""
+    return (
+        model is not None
+        and callable(getattr(desk, "find_open_duplicate", None))
+        and callable(getattr(desk, "get", None))
+    )
+
+
 def _build_tools(
     store: Store,
     desk: Any,
     search: Any,
     customers: dict[str, dict[str, Any]],
     log_path: str | Path,
+    model: Any = None,
 ) -> list[Any]:
     """Make the 8 customer tools closed over the given fake or real dependencies."""
 
@@ -230,12 +243,25 @@ def _build_tools(
                 {"result": "refused", "message": check.get("message", "Refund refused.")}
             )
         amount = int(check.get("amount", 0))
-        if amount <= 1000:
+        normalized_sku = _normalize_sku(sku)
+        normalized_reason = _normalize_reason(reason)
+        if amount <= AUTO_REFUND_LIMIT:
             refund = store.issue_refund(normalized, sku, reason)
             if not refund.get("ok"):
                 return _result_text(
                     {"result": "refused", "message": refund.get("error", "Refund refused.")}
                 )
+            log_event(
+                log_path,
+                "refund_paid",
+                level="INFO",
+                customer_id=customer_id,
+                refund_id=refund["refund_id"],
+                amount=refund["amount"],
+                order_id=normalized,
+                sku=normalized_sku,
+                reason=normalized_reason,
+            )
             return _result_text(
                 {
                     "result": "paid",
@@ -243,30 +269,86 @@ def _build_tools(
                     "amount": refund["amount"],
                 }
             )
-        normalized_sku = _normalize_sku(sku)
-        normalized_reason = _normalize_reason(reason)
-        ticket = desk.create(
-            customer_id,
-            "refund_review",
-            f"Refund review for {normalized} item {normalized_sku}",
-            category="refund",
-            priority="high",
-            order_id=normalized,
-            refund={
-                "sku": normalized_sku,
-                "amount": amount,
-                "refund_reason": normalized_reason,
-            },
+
+        summary = f"Refund review for {normalized} item {normalized_sku}"
+        triage_text = (
+            f"Refund request for order {normalized}, item {normalized_sku}, "
+            f"reason {normalized_reason}"
         )
+        refund_details = {
+            "sku": normalized_sku,
+            "amount": amount,
+            "refund_reason": normalized_reason,
+        }
+        if _supports_triage(desk, model):
+            ticket = create_with_triage(
+                desk=desk,
+                model=model,
+                customer_id=customer_id,
+                reason="refund_review",
+                summary=summary,
+                message=triage_text,
+                priority="high",
+                order_id=normalized,
+                chat_summary=triage_text,
+                refund=refund_details,
+                log_path=log_path,
+            )
+        else:
+            ticket = desk.create(
+                customer_id,
+                "refund_review",
+                summary,
+                category="refund",
+                priority="high",
+                order_id=normalized,
+                chat_summary=triage_text,
+                refund=refund_details,
+            )
         if not ticket.get("ok"):
             return _result_text(
                 {"result": "refused", "message": ticket.get("error", "Ticket failed.")}
             )
+        ticket_id = str(ticket["ticket_id"])
+        status = str(ticket.get("status") or "open")
+        if ticket.get("existing"):
+            log_event(
+                log_path,
+                "ticket_updated",
+                level="INFO",
+                customer_id=customer_id,
+                ticket_id=ticket_id,
+                status=status,
+            )
+        else:
+            row = desk.get(ticket_id) if callable(getattr(desk, "get", None)) else None
+            priority = (
+                str(row.get("priority"))
+                if isinstance(row, dict) and row.get("priority")
+                else "high"
+            )
+            log_event(
+                log_path,
+                "ticket_created",
+                level="INFO",
+                customer_id=customer_id,
+                ticket_id=ticket_id,
+                reason="refund_review",
+                priority=priority,
+            )
+            log_event(
+                log_path,
+                "refund_ticket",
+                level="INFO",
+                customer_id=customer_id,
+                ticket_id=ticket_id,
+                amount=amount,
+            )
         return _result_text(
             {
                 "result": "ticket",
-                "ticket_id": ticket["ticket_id"],
-                "status": ticket.get("status", "open"),
+                "ticket_id": ticket_id,
+                "status": status,
                 "amount": amount,
             }
         )
@@ -292,12 +374,58 @@ def _build_tools(
                 return _result_text(
                     {"ok": False, "error": f"No order found with ID {order_id}."}
                 )
-        result = desk.create(
-            customer_id,
-            reason,
-            summary,
-            order_id=normalized_order,
-        )
+        if _supports_triage(desk, model):
+            result = create_with_triage(
+                desk=desk,
+                model=model,
+                customer_id=customer_id,
+                reason=reason,
+                summary=summary,
+                message=summary,
+                order_id=normalized_order,
+                chat_summary=summary,
+                log_path=log_path,
+            )
+        else:
+            result = desk.create(
+                customer_id,
+                reason,
+                summary,
+                order_id=normalized_order,
+                chat_summary=summary,
+            )
+        if isinstance(result, dict) and result.get("ok") and result.get("ticket_id"):
+            ticket_id = str(result["ticket_id"])
+            status = str(result.get("status") or "open")
+            if result.get("existing"):
+                log_event(
+                    log_path,
+                    "ticket_updated",
+                    level="INFO",
+                    customer_id=customer_id,
+                    ticket_id=ticket_id,
+                    status=status,
+                )
+            else:
+                row = (
+                    desk.get(ticket_id)
+                    if callable(getattr(desk, "get", None))
+                    else None
+                )
+                priority = (
+                    str(row.get("priority"))
+                    if isinstance(row, dict) and row.get("priority")
+                    else REASONS.get(reason, "normal")
+                )
+                log_event(
+                    log_path,
+                    "ticket_created",
+                    level="INFO",
+                    customer_id=customer_id,
+                    ticket_id=ticket_id,
+                    reason=reason,
+                    priority=priority,
+                )
         return _result_text(result)
 
     @tool
@@ -368,7 +496,7 @@ def build_customer_agent(
     log_path: str | Path = "logs/copilot.jsonl",
 ) -> Any:
     """Build the customer agent with the 8 tools and customer context (A3-A6)."""
-    tools = _build_tools(store, desk, search, customers, log_path)
+    tools = _build_tools(store, desk, search, customers, log_path, model)
     saver = checkpointer if checkpointer is not None else InMemorySaver()
     middleware = [
         LogMiddleware(log_path),
