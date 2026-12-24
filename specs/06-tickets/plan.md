@@ -109,7 +109,7 @@ All tests use `tmp_path` SQLite files or `:memory:`, the fake model and fake emb
 |---|---|---|
 | test_T1_tickets_saved_across_desks | T1-a, T1-c, T1-d | tests/test_tickets.py |
 | test_T1_store_refunds_saved_across_restart | T1-b, T1-e | tests/test_tickets.py |
-| test_T1_settings_db_path_used_by_cli | T1-f | tests/test_tickets.py |
+| test_T1_settings_db_path_used_by_cli, test_T1_backend_uses_settings_db_path_for_refunds | T1-f | tests/test_tickets.py |
 | test_T2_created_ticket_fields_and_mask | T2-a, T2-d, T2-e | tests/test_tickets.py |
 | test_T2_refund_ticket_fields | T2-b | tests/test_tickets.py |
 | test_T2_summary_limits_and_order_id | T2-c, T2-f | tests/test_tickets.py |

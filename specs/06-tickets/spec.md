@@ -1,7 +1,7 @@
 # Spec: Tickets, handover and staff desk
 
 - Feature: 06 Tickets, handover and staff desk (T1 to T13, X2 to X4)
-- Status: Checked
+- Status: Done
 <!-- Draft = being written. Checked = you checked it against the brief. Done = merged. -->
 
 > A spec says WHAT and WHY. Do not write code, file names or libraries here.
@@ -188,3 +188,4 @@ The client is not available, so these are open points. Each row says what we ass
 ## 8. Change log
 - v1 (2026-12-22): first version (Draft), Phase 2 Feature 6 (T1 to T13, X2 to X4), merged with the Phase 1 tech rules.
 - v2 (2026-12-22): checked against brief and technical rules; Qdrant replaced by Pinecone in the merged docs; Status Checked.
+- v3 (2026-12-24): hand checks and final checks passed; Status Done.

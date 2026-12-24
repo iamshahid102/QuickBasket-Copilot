@@ -329,6 +329,53 @@ def test_T1_settings_db_path_used_by_cli(
     assert "Need human help" in details
 
 
+def test_T1_backend_uses_settings_db_path_for_refunds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from copilot.api import create_app
+
+    db_path = tmp_path / "backend-settings.db"
+    monkeypatch.setenv("DB_PATH", str(db_path))
+    monkeypatch.setenv("STORE_TODAY", TODAY)
+    log_path = tmp_path / "logs" / "backend.jsonl"
+    model = FakeChatModel(
+        replies=[
+            tool_call_message(
+                "request_refund",
+                {"order_id": "QB-1001", "sku": "F-102", "reason": "damaged"},
+            ),
+            "Your refund is paid.",
+        ]
+    )
+    app = create_app(
+        model=model,
+        desk=_desk(db_path),
+        search=_StubSearch(),
+        log_path=str(log_path),
+        frontend_origin="http://localhost:3000",
+        max_messages=1000,
+    )
+    client = TestClient(app)
+    token = _login(client, "C-101", "4567")
+    response = client.post(
+        "/api/chat",
+        headers=_auth(token),
+        json={"chat_id": "chat-1", "message": "The milk was spoiled, refund please"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["ticket"] is None
+    reopened = Store(today=TODAY, db_path=str(db_path))
+    assert reopened.list_refunds() == [
+        {
+            "refund_id": "RF-0001",
+            "order_id": "QB-1001",
+            "sku": "F-102",
+            "reason": "damaged",
+            "amount": 520,
+        }
+    ]
+
+
 # --- Ticket fields (T2) ---
 
 

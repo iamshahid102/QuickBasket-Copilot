@@ -72,6 +72,11 @@ def _default_desk() -> Any:
     return TicketDesk(db_path=config._setting("DB_PATH"))
 
 
+def _default_store() -> Store:
+    """Build the SQLite-backed store from backend settings (T1, X3)."""
+    return Store(today=config.store_today(), db_path=config._setting("DB_PATH"))
+
+
 def _append_ticket_sentence(reply: str, ticket: dict[str, Any]) -> str:
     """End the reply with the ticket number, status and 24-hours sentence (T9)."""
     ticket_id = str(ticket.get("ticket_id") or "")
@@ -102,7 +107,7 @@ def create_app(
 ) -> FastAPI:
     """Create a FastAPI app with its own sessions, rate state and agent."""
     own_model = model if model is not None else config.get_model()
-    own_store = store if store is not None else Store(today=config.store_today())
+    own_store = store if store is not None else _default_store()
     own_desk = desk if desk is not None else _default_desk()
     own_search = search if search is not None else _default_search()
     own_customers = customers if customers is not None else load_customers()
