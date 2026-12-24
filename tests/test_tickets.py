@@ -88,6 +88,55 @@ def _prepare_cli_workspace(tmp_path: Path, name: str) -> Path:
     return folder
 
 
+def _ticket_desk(folder: Path) -> Any:
+    """Build a temporary SQLite ticket desk for the T12 API check."""
+    folder.mkdir(parents=True, exist_ok=True)
+    from copilot.tickets import TicketDesk
+
+    return TicketDesk(db_path=str(folder / "tickets.db"))
+
+
+def _make_app(
+    folder: Path,
+    *,
+    model: Any = None,
+    desk: Any = None,
+    log_path: Path | None = None,
+) -> Any:
+    """Build a FastAPI app with fakes for the T12 API log check."""
+    from copilot.api import create_app
+    from copilot.customer_agent import load_customers
+    from copilot.knowledge import HelpSearch
+    from tests.fakes import FakeChatModel, fake_embeddings, fake_pinecone
+
+    own_log = log_path if log_path is not None else folder / "logs" / "copilot.jsonl"
+    return create_app(
+        model=model if model is not None else FakeChatModel(replies=[]),
+        store=Store(today=TODAY),
+        desk=desk if desk is not None else _ticket_desk(folder),
+        search=HelpSearch(fake_pinecone(), fake_embeddings()),
+        customers=load_customers(),
+        log_path=str(own_log),
+        frontend_origin="http://localhost:3000",
+        max_messages=1000,
+    )
+
+
+def _login(client: TestClient, customer_id: str = "C-101", last4: str = "4567") -> str:
+    """Log one test customer in and return the bearer token."""
+    response = client.post(
+        "/api/login",
+        json={"customer_id": customer_id, "last4": last4},
+    )
+    assert response.status_code == 200, response.text
+    return str(response.json()["token"])
+
+
+def _auth(token: str) -> dict[str, str]:
+    """Return the bearer header for one test token."""
+    return {"Authorization": f"Bearer {token}"}
+
+
 class _StubSearch:
     """Return a fixed not-found help search result for tool/API tests."""
 

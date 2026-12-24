@@ -492,6 +492,74 @@ class TicketDesk:
         return {"ok": True}
 
 
+def approve_refund_ticket(
+    desk: TicketDesk, store: Any, ticket_id: str
+) -> dict[str, Any]:
+    """Re-check every refund rule and pay one refund ticket (T11).
+
+    Returns the refund id and amount and marks the ticket resolved only when
+    the store pays the refund. A non-refund or already closed ticket is
+    refused and nothing is paid.
+    """
+    ticket = desk.get(ticket_id)
+    if ticket is None:
+        return {"ok": False, "error": "Ticket not found."}
+    if ticket.get("reason") != "refund_review" or not (
+        ticket.get("order_id")
+        and ticket.get("sku")
+        and ticket.get("refund_reason")
+    ):
+        return {"ok": False, "error": "Ticket is not a refund ticket."}
+    status = str(ticket.get("status") or "")
+    if status in {"resolved", "closed"}:
+        return {"ok": False, "error": f"Ticket is already {status}."}
+
+    result = store.issue_refund(
+        ticket["order_id"], ticket["sku"], ticket["refund_reason"]
+    )
+    if not result.get("ok"):
+        return {"ok": False, "error": result.get("error", "Refund refused.")}
+
+    changed = desk.set_status(ticket_id, "resolved")
+    if not changed.get("ok"):
+        return {
+            "ok": False,
+            "error": changed.get("error", "Ticket status could not be changed."),
+        }
+    return {
+        "ok": True,
+        "refund_id": result["refund_id"],
+        "amount": result["amount"],
+    }
+
+
+def reject_refund_ticket(
+    desk: TicketDesk, ticket_id: str, reason: str
+) -> dict[str, Any]:
+    """Reject one refund ticket with a reason and resolve it (T11)."""
+    if not isinstance(reason, str) or not reason.strip():
+        return {"ok": False, "error": "Please give a reason for rejecting the refund."}
+    ticket = desk.get(ticket_id)
+    if ticket is None:
+        return {"ok": False, "error": "Ticket not found."}
+    if ticket.get("reason") != "refund_review":
+        return {"ok": False, "error": "Ticket is not a refund ticket."}
+    status = str(ticket.get("status") or "")
+    if status in {"resolved", "closed"}:
+        return {"ok": False, "error": f"Ticket is already {status}."}
+
+    replied = desk.reply(ticket_id, reason.strip())
+    if not replied.get("ok"):
+        return {"ok": False, "error": replied.get("error", "Reply could not be saved.")}
+    changed = desk.set_status(ticket_id, "resolved")
+    if not changed.get("ok"):
+        return {
+            "ok": False,
+            "error": changed.get("error", "Ticket status could not be changed."),
+        }
+    return {"ok": True}
+
+
 def create_with_triage(
     desk: TicketDesk,
     model: Any,
