@@ -10,8 +10,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 
+from copilot.logs import log_event
 from copilot.safety import mask_pii
 from copilot.store import normalize_order_id
+from copilot.triage import _LEGAL_RE, _SAFETY_RE, triage_message
 
 REASONS = {
     "not_found": "normal",
@@ -42,6 +44,18 @@ _CATEGORIES = {
     "other",
 }
 _PRIORITY_RANK = {"low": 0, "normal": 1, "high": 2, "urgent": 3}
+_HUMAN_PHRASES = (
+    "human",
+    "real person",
+    "talk to someone",
+    "talk to a person",
+    "customer care",
+    "manager",
+    "agent se baat",
+    "insaan se baat",
+    "kisi se baat",
+    "banday se baat",
+)
 _TICKET_COLUMNS = (
     "ticket_id",
     "customer_id",
@@ -116,6 +130,20 @@ def _normalize_refund_reason(reason: object) -> str:
     return re.sub(r"[\s-]+", "_", reason.strip().lower())
 
 
+def detect_handover(text: object) -> str | None:
+    """Return the handover reason for one message, in T4/T5 order."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    if _SAFETY_RE.search(text):
+        return "safety"
+    if _LEGAL_RE.search(text):
+        return "legal"
+    normalized = " ".join(text.split()).lower()
+    if any(phrase in normalized for phrase in _HUMAN_PHRASES):
+        return "asked_for_human"
+    return None
+
+
 class TicketDesk:
     """SQLite ticket desk with per-desk state (T1, T2, T3, T10, T11)."""
 
@@ -154,6 +182,55 @@ class TicketDesk:
             )
             conn.commit()
         self._order_ids = _known_order_ids()
+
+    def _duplicate_row(
+        self,
+        conn: sqlite3.Connection,
+        customer_id: str,
+        reason: str,
+        normalized_order: str | None,
+    ) -> sqlite3.Row | None:
+        """Find this customer's open ticket for the same order or reason (T7)."""
+        if normalized_order is not None:
+            return conn.execute(
+                """
+                SELECT * FROM tickets
+                WHERE customer_id = ? AND order_id = ?
+                  AND status NOT IN ('resolved', 'closed')
+                ORDER BY ticket_id
+                LIMIT 1
+                """,
+                (customer_id, normalized_order),
+            ).fetchone()
+        return conn.execute(
+            """
+            SELECT * FROM tickets
+            WHERE customer_id = ? AND order_id IS NULL AND reason = ?
+              AND status NOT IN ('resolved', 'closed')
+            ORDER BY ticket_id
+            LIMIT 1
+            """,
+            (customer_id, reason),
+        ).fetchone()
+
+    def find_open_duplicate(
+        self, customer_id: object, reason: object, order_id: object = None
+    ) -> dict[str, Any] | None:
+        """Return the open ticket a new request would reuse, if any (T7)."""
+        if not isinstance(customer_id, str) or not customer_id.strip():
+            return None
+        if not isinstance(reason, str) or reason not in REASONS:
+            return None
+        normalized_order: str | None = None
+        if order_id is not None:
+            normalized_order = normalize_order_id(order_id)
+            if normalized_order is None or normalized_order not in self._order_ids:
+                return None
+        with self._connection() as conn:
+            row = self._duplicate_row(
+                conn, customer_id, reason, normalized_order
+            )
+        return self._row_to_ticket(row) if row is not None else None
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
@@ -231,6 +308,28 @@ class TicketDesk:
             refund_reason = normalized_reason
 
         with self._connection() as conn:
+            duplicate = self._duplicate_row(
+                conn, customer_id, reason, normalized_order
+            )
+            if duplicate is not None:
+                current_note = str(duplicate["internal_note"] or "")
+                added_note = f"Repeat request: {mask_pii(summary)}"
+                note = (
+                    f"{current_note}\n{added_note}"
+                    if current_note
+                    else added_note
+                )
+                conn.execute(
+                    "UPDATE tickets SET internal_note = ?, updated_at = ? WHERE ticket_id = ?",
+                    (note, _now(), duplicate["ticket_id"]),
+                )
+                conn.commit()
+                return {
+                    "ok": True,
+                    "ticket_id": duplicate["ticket_id"],
+                    "status": duplicate["status"],
+                    "existing": True,
+                }
             rows = conn.execute("SELECT ticket_id FROM tickets").fetchall()
             ticket_id = _next_ticket_id(rows)
             now = _now()
@@ -391,3 +490,83 @@ class TicketDesk:
             )
             conn.commit()
         return {"ok": True}
+
+
+def create_with_triage(
+    desk: TicketDesk,
+    model: Any,
+    customer_id: str,
+    reason: str,
+    summary: str,
+    message: str,
+    category: str = "other",
+    priority: str | None = None,
+    order_id: str | None = None,
+    chat_summary: str = "",
+    refund: dict[str, Any] | None = None,
+    log_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Create or reuse one ticket, calling triage once for a new ticket (T6, T7)."""
+    create_args: dict[str, Any] = {
+        "customer_id": customer_id,
+        "reason": reason,
+        "summary": summary,
+        "category": category,
+        "priority": priority,
+        "order_id": order_id,
+        "chat_summary": chat_summary,
+        "refund": refund,
+    }
+    if desk.find_open_duplicate(customer_id, reason, order_id) is not None:
+        return desk.create(**create_args)
+
+    triage = None
+    try:
+        triage = triage_message(message if isinstance(message, str) else "", model)
+    except Exception as exc:
+        if log_path is not None:
+            log_event(
+                log_path,
+                "error",
+                level="ERROR",
+                customer_id=customer_id,
+                where="ticket triage",
+                error=f"{type(exc).__name__}: {exc}",
+            )
+
+    if triage is None:
+        return desk.create(**create_args)
+
+    chosen_category = category
+    if category in (None, "other"):
+        chosen_category = triage.category
+
+    if priority is None:
+        chosen_priority: object = triage.priority
+    elif isinstance(priority, str) and priority in _PRIORITY_RANK:
+        if _PRIORITY_RANK[triage.priority] > _PRIORITY_RANK[priority]:
+            chosen_priority = triage.priority
+        else:
+            chosen_priority = priority
+    else:
+        chosen_priority = priority
+
+    chosen_order = order_id
+    if chosen_order is None and triage.order_id:
+        normalized_triage_order = normalize_order_id(triage.order_id)
+        if (
+            normalized_triage_order is not None
+            and normalized_triage_order in desk._order_ids
+        ):
+            chosen_order = normalized_triage_order
+
+    return desk.create(
+        customer_id=customer_id,
+        reason=reason,
+        summary=summary,
+        category=chosen_category,
+        priority=chosen_priority,
+        order_id=chosen_order,
+        chat_summary=chat_summary,
+        refund=refund,
+    )
