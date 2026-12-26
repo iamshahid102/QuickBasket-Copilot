@@ -245,11 +245,68 @@ a {
   justify-content: flex-start;
 }
 
-.message-bubble {
+.message-column {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   max-width: 85%;
+  min-width: 0;
+}
+
+.message-row-user .message-column {
+  align-items: flex-end;
+}
+
+.message-row-assistant .message-column {
+  align-items: flex-start;
+}
+
+.message-bubble {
+  max-width: 100%;
   padding: 10px 14px;
   border-radius: 16px;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.message-sources {
+  width: 100%;
+  padding-left: 10px;
+  border-left: 3px solid var(--brand-soft);
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.sources-label {
+  margin: 0 0 2px;
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.sources-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sources-list li {
+  overflow-wrap: anywhere;
+}
+
+.ticket-badge {
+  max-width: 100%;
+  margin: 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand-dark);
+  font-size: 0.85rem;
+  font-weight: 600;
   overflow-wrap: anywhere;
 }
 
