@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+import time
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,15 @@ CHAT_ERROR_REPLY = (
     "Sorry, something went wrong on our side. "
     "Please try again, or I can create a ticket for you."
 )
+RATE_LIMIT_DETAIL = "Too many messages. Please wait a few minutes and try again."
+LOGIN_LOCK_DETAIL = "Too many tries. Try again in 10 minutes."
+WINDOW_SECONDS = 600
+MAX_WRONG_LOGINS = 5
+
+
+def _now() -> float:
+    """Return current epoch seconds; tests replace this with a fake clock."""
+    return time.time()
 
 
 class LoginRequest(BaseModel):
@@ -123,6 +133,9 @@ def create_app(
     )
 
     sessions: dict[str, str] = {}
+    message_times: dict[str, list[float]] = {}
+    login_failures: dict[str, list[float]] = {}
+    locks: dict[str, float] = {}
     agent = build_customer_agent(
         model=own_model,
         store=own_store,
@@ -141,6 +154,9 @@ def create_app(
     )
     app.state.sessions = sessions
     app.state.max_messages = own_max_messages
+    app.state.message_times = message_times
+    app.state.login_failures = login_failures
+    app.state.locks = locks
     app.state.agent = agent
 
     def require_token(request: Request) -> str:
@@ -161,9 +177,22 @@ def create_app(
 
     @app.post("/api/login")
     def login(body: LoginRequest) -> dict[str, str]:
-        """Log in with customer ID and last 4 phone digits (A1, A2)."""
+        """Log in with customer ID and last 4 phone digits (A1, A2, G16)."""
         raw_id = body.customer_id
         shown_id = raw_id.strip() if isinstance(raw_id, str) else raw_id
+        lock_key = shown_id if isinstance(shown_id, str) else None
+        now = _now()
+
+        if lock_key is not None:
+            expiry = locks.get(lock_key)
+            if expiry is not None:
+                if now < expiry:
+                    raise HTTPException(
+                        status_code=429,
+                        detail=LOGIN_LOCK_DETAIL,
+                    )
+                locks.pop(lock_key, None)
+
         if not check_login(own_customers, raw_id, body.last4):
             log_event(
                 log_path,
@@ -172,12 +201,25 @@ def create_app(
                 customer_id=shown_id,
                 ok=False,
             )
+            if lock_key is not None:
+                failures = [
+                    stamp
+                    for stamp in login_failures.get(lock_key, [])
+                    if now - stamp <= WINDOW_SECONDS
+                ]
+                failures.append(now)
+                login_failures[lock_key] = failures
+                if len(failures) >= MAX_WRONG_LOGINS:
+                    locks[lock_key] = now + WINDOW_SECONDS
             raise HTTPException(
                 status_code=401,
                 detail="Wrong customer ID or digits.",
             )
 
         customer_id = raw_id.strip()
+        if lock_key is not None:
+            login_failures.pop(lock_key, None)
+            locks.pop(lock_key, None)
         token = secrets.token_urlsafe(32)
         sessions[token] = customer_id
         customer = own_customers[customer_id]
@@ -212,7 +254,24 @@ def create_app(
         body: ChatRequest,
         customer_id: str = Depends(current_customer),
     ) -> dict[str, Any]:
-        """Run one customer message, add the ticket sentence and never crash (A9, A11)."""
+        """Run one customer message, add the ticket sentence and never crash (A9, A11, G15)."""
+        now = _now()
+        times = [
+            stamp
+            for stamp in message_times.get(customer_id, [])
+            if now - stamp <= WINDOW_SECONDS
+        ]
+        if len(times) >= own_max_messages:
+            log_event(
+                log_path,
+                "rate_limited",
+                level="WARNING",
+                customer_id=customer_id,
+            )
+            raise HTTPException(status_code=429, detail=RATE_LIMIT_DETAIL)
+        times.append(now)
+        message_times[customer_id] = times
+
         handover_reason = detect_handover(body.message)
         handover_ticket: dict[str, str] | None = None
         if handover_reason is not None:

@@ -889,7 +889,10 @@ def test_G15_per_customer_sliding_window_resets(
     # G15-c, G15-d: the limit is per customer and resets after 10 min + 1 s.
     model = FakeChatModel(replies=["Hi."] * 50)
     app = _make_app(
-        tmp_path / "g15cd", model=model, log_path=tmp_path / "g15cd.jsonl"
+        tmp_path / "g15cd",
+        model=model,
+        log_path=tmp_path / "g15cd.jsonl",
+        max_messages=20,
     )
     client = TestClient(app)
     token_c101 = _login(client, "C-101", "4567")
@@ -918,7 +921,10 @@ def test_G15_per_customer_sliding_window_resets(
     clock["now"] = 1_800_000_000.0
     model2 = FakeChatModel(replies=["Hi."] * 30)
     app2 = _make_app(
-        tmp_path / "g15e", model=model2, log_path=tmp_path / "g15e.jsonl"
+        tmp_path / "g15e",
+        model=model2,
+        log_path=tmp_path / "g15e.jsonl",
+        max_messages=20,
     )
     client2 = TestClient(app2)
     token2 = _login(client2, "C-101", "4567")
