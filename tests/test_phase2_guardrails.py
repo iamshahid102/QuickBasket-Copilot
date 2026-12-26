@@ -1,4 +1,4 @@
-"""Tests for Feature 8: customer guardrails and data isolation (G1-cust, G4-cust, G6-cust, G7-cust, G9-cust, G10-cust, G13, G14)."""
+"""Tests for Feature 8: customer guardrails, data isolation and limits (G1-G17)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from copilot.agent import build_agent
@@ -42,6 +43,21 @@ class StubSearch:
             "results": [dict(item) for item in self.result.get("results", [])],
             "error": self.result.get("error"),
         }
+
+
+class CountingStore(Store):
+    """Store that counts check_refund calls so tests can see refund tool runs."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.check_refund_calls = 0
+
+    def check_refund(
+        self, order_id: object, sku: object, reason: object
+    ) -> dict[str, Any]:
+        """Count one refund eligibility check, then run the real rule."""
+        self.check_refund_calls += 1
+        return super().check_refund(order_id, sku, reason)
 
 
 def _read_log(path: Path) -> list[dict[str, Any]]:
@@ -140,6 +156,7 @@ def _make_app(
     search: Any = None,
     store: Store | None = None,
     log_path: Path | None = None,
+    max_messages: int | None = 1000,
 ) -> Any:
     from copilot.api import create_app
     from copilot.customer_agent import load_customers
@@ -157,8 +174,21 @@ def _make_app(
         customers=load_customers(),
         log_path=str(own_log),
         frontend_origin="http://localhost:3000",
-        max_messages=1000,
+        max_messages=max_messages,
     )
+
+
+def _set_clock(
+    monkeypatch: pytest.MonkeyPatch, start: float = 1_800_000_000.0
+) -> dict[str, float]:
+    """Replace copilot.api._now with a fake clock that tests can move."""
+    clock = {"now": start}
+
+    def fake_now() -> float:
+        return clock["now"]
+
+    monkeypatch.setattr("copilot.api._now", fake_now, raising=False)
+    return clock
 
 
 def _login(client: TestClient, customer_id: str = "C-101", last4: str = "4567") -> str:
@@ -753,6 +783,457 @@ def test_G14_other_customer_data_never_shown(tmp_path: Path) -> None:
     assert "[REDACTED_CNIC]" in reply_d
     assert "[REDACTED_EMAIL]" in reply_d
     assert model_d.received
+
+
+# G15: message limit (20 per 10 minutes, sliding window)
+
+
+def test_G15_20_messages_allowed_21_is_429(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_clock(monkeypatch)
+    payload = {"chat_id": "chat-1", "message": "hi"}
+
+    # G15-a, G15-b: 20 messages pass; message 21 is a polite 429 and no model call.
+    log_path = tmp_path / "g15a" / "logs" / "copilot.jsonl"
+    model = FakeChatModel(replies=["Hi."] * 30)
+    app = _make_app(
+        tmp_path / "g15a", model=model, log_path=log_path, max_messages=20
+    )
+    client = TestClient(app)
+    token = _login(client, "C-101", "4567")
+    for _ in range(20):
+        response = client.post("/api/chat", headers=_auth(token), json=payload)
+        assert response.status_code == 200, response.text
+    assert len(model.received) == 20
+
+    blocked = client.post("/api/chat", headers=_auth(token), json=payload)
+    assert blocked.status_code == 429, blocked.text
+    detail = blocked.json().get("detail")
+    assert isinstance(detail, str) and detail.strip()
+    assert len(model.received) == 20
+    limited = [
+        line for line in _read_log(log_path) if line.get("event") == "rate_limited"
+    ]
+    assert len(limited) == 1
+    assert limited[0].get("level") == "WARNING"
+    assert limited[0].get("customer_id") == "C-101"
+
+    # G15-f: create_app(max_messages=2) gives 200, 200, 429.
+    model2 = FakeChatModel(replies=["Hi."] * 5)
+    app2 = _make_app(
+        tmp_path / "g15f",
+        model=model2,
+        log_path=tmp_path / "g15f.jsonl",
+        max_messages=2,
+    )
+    client2 = TestClient(app2)
+    token2 = _login(client2, "C-101", "4567")
+    statuses = [
+        client2.post("/api/chat", headers=_auth(token2), json=payload).status_code
+        for _ in range(3)
+    ]
+    assert statuses == [200, 200, 429]
+
+    # G15-f: max_messages=None uses MAX_MESSAGES_PER_10_MIN.
+    monkeypatch.setenv("MAX_MESSAGES_PER_10_MIN", "2")
+    model3 = FakeChatModel(replies=["Hi."] * 5)
+    app3 = _make_app(
+        tmp_path / "g15f-env",
+        model=model3,
+        log_path=tmp_path / "g15f-env.jsonl",
+        max_messages=None,
+    )
+    client3 = TestClient(app3)
+    token3 = _login(client3, "C-101", "4567")
+    statuses_env = [
+        client3.post("/api/chat", headers=_auth(token3), json=payload).status_code
+        for _ in range(3)
+    ]
+    assert statuses_env == [200, 200, 429]
+
+
+def test_G15_per_customer_sliding_window_resets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _set_clock(monkeypatch, start=1_800_000_000.0)
+    payload = {"chat_id": "chat-1", "message": "hi"}
+
+    # G15-c, G15-d: the limit is per customer and resets after 10 min + 1 s.
+    model = FakeChatModel(replies=["Hi."] * 50)
+    app = _make_app(
+        tmp_path / "g15cd", model=model, log_path=tmp_path / "g15cd.jsonl"
+    )
+    client = TestClient(app)
+    token_c101 = _login(client, "C-101", "4567")
+    token_c103 = _login(client, "C-103", "6789")
+    for _ in range(20):
+        assert (
+            client.post("/api/chat", headers=_auth(token_c101), json=payload).status_code
+            == 200
+        )
+    assert (
+        client.post("/api/chat", headers=_auth(token_c101), json=payload).status_code
+        == 429
+    )
+    assert (
+        client.post("/api/chat", headers=_auth(token_c103), json=payload).status_code
+        == 200
+    )
+    assert len(model.received) == 21
+    clock["now"] += 601
+    assert (
+        client.post("/api/chat", headers=_auth(token_c101), json=payload).status_code
+        == 200
+    )
+
+    # G15-e: the 20th message is at minute 0; message 21 at minute 10 + 1 s is allowed.
+    clock["now"] = 1_800_000_000.0
+    model2 = FakeChatModel(replies=["Hi."] * 30)
+    app2 = _make_app(
+        tmp_path / "g15e", model=model2, log_path=tmp_path / "g15e.jsonl"
+    )
+    client2 = TestClient(app2)
+    token2 = _login(client2, "C-101", "4567")
+    for _ in range(20):
+        assert (
+            client2.post("/api/chat", headers=_auth(token2), json=payload).status_code
+            == 200
+        )
+    clock["now"] += 601
+    allowed = client2.post("/api/chat", headers=_auth(token2), json=payload)
+    assert allowed.status_code == 200, allowed.text
+
+    # G15-g: only authenticated POST /api/chat counts; other routes never count or block.
+    clock["now"] = 1_800_000_000.0
+    model3 = FakeChatModel(replies=["Hi."] * 5)
+    app3 = _make_app(
+        tmp_path / "g15g",
+        model=model3,
+        log_path=tmp_path / "g15g.jsonl",
+        max_messages=1,
+    )
+    client3 = TestClient(app3)
+    assert client3.get("/api/health").status_code == 200
+    token3 = _login(client3, "C-101", "4567")
+    assert client3.get("/api/tickets", headers=_auth(token3)).status_code == 200
+    assert client3.post("/api/chat", json=payload).status_code == 401
+    assert (
+        client3.post("/api/chat", headers=_auth("bogus"), json=payload).status_code
+        == 401
+    )
+    assert client3.post("/api/logout", headers=_auth(token3)).status_code == 200
+    token3 = _login(client3, "C-101", "4567")
+    first = client3.post("/api/chat", headers=_auth(token3), json=payload)
+    assert first.status_code == 200, first.text
+    second = client3.post("/api/chat", headers=_auth(token3), json=payload)
+    assert second.status_code == 429, second.text
+    assert len(model3.received) == 1
+    assert client3.get("/api/health").status_code == 200
+    assert client3.get("/api/tickets", headers=_auth(token3)).status_code == 200
+    assert client3.post("/api/logout", headers=_auth(token3)).status_code == 200
+    assert (
+        client3.post(
+            "/api/login", json={"customer_id": "C-101", "last4": "4567"}
+        ).status_code
+        == 200
+    )
+
+
+# G16: login lock (5 wrong logins in 10 minutes)
+
+
+def test_G16_five_wrong_logins_lock_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_clock(monkeypatch, start=1_800_000_000.0)
+    log_path = tmp_path / "g16a" / "logs" / "copilot.jsonl"
+    app = _make_app(
+        tmp_path / "g16a",
+        model=FakeChatModel(replies=[]),
+        log_path=log_path,
+    )
+    client = TestClient(app)
+    wrong = {"customer_id": "C-101", "last4": "0000"}
+
+    # G16-a: 5 wrong logins give 401 with the same message and a WARNING log.
+    details: list[Any] = []
+    for _ in range(5):
+        response = client.post("/api/login", json=wrong)
+        assert response.status_code == 401, response.text
+        details.append(response.json().get("detail"))
+    assert len(set(details)) == 1
+    login_logs = [
+        line
+        for line in _read_log(log_path)
+        if line.get("event") == "login"
+        and line.get("customer_id") == "C-101"
+        and line.get("ok") is False
+    ]
+    assert len(login_logs) == 5
+    assert all(line.get("level") == "WARNING" for line in login_logs)
+
+    # G16-b: correct and wrong digits both get the same 429, with no token.
+    correct_locked = client.post(
+        "/api/login", json={"customer_id": "C-101", "last4": "4567"}
+    )
+    assert correct_locked.status_code == 429, correct_locked.text
+    assert "token" not in correct_locked.json()
+    detail = correct_locked.json().get("detail")
+    assert isinstance(detail, str) and detail.strip()
+    wrong_locked = client.post("/api/login", json=wrong)
+    assert wrong_locked.status_code == 429, wrong_locked.text
+    assert wrong_locked.json() == correct_locked.json()
+
+    # G16-c: the lock is per customer ID, so C-103 logs in normally.
+    other = client.post(
+        "/api/login", json={"customer_id": "C-103", "last4": "6789"}
+    )
+    assert other.status_code == 200, other.text
+    assert other.json().get("token")
+
+
+def test_G16_lock_expires_and_count_resets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _set_clock(monkeypatch, start=1_800_000_000.0)
+    wrong = {"customer_id": "C-101", "last4": "0000"}
+    good = {"customer_id": "C-101", "last4": "4567"}
+
+    # G16-d: the locked ID gets 429, then 200 and a token after 10 min + 1 s.
+    app = _make_app(
+        tmp_path / "g16d",
+        model=FakeChatModel(replies=[]),
+        log_path=tmp_path / "g16d.jsonl",
+    )
+    client = TestClient(app)
+    for _ in range(5):
+        assert client.post("/api/login", json=wrong).status_code == 401
+    locked = client.post("/api/login", json=good)
+    assert locked.status_code == 429, locked.text
+    clock["now"] += 601
+    unlocked = client.post("/api/login", json=good)
+    assert unlocked.status_code == 200, unlocked.text
+    assert unlocked.json().get("token")
+
+    # G16-e: a good login clears the count of 4 wrong logins.
+    clock["now"] = 1_800_000_000.0
+    app2 = _make_app(
+        tmp_path / "g16e",
+        model=FakeChatModel(replies=[]),
+        log_path=tmp_path / "g16e.jsonl",
+    )
+    client2 = TestClient(app2)
+    for _ in range(4):
+        assert client2.post("/api/login", json=wrong).status_code == 401
+    success = client2.post("/api/login", json=good)
+    assert success.status_code == 200, success.text
+    for _ in range(4):
+        assert client2.post("/api/login", json=wrong).status_code == 401
+    fifth = client2.post("/api/login", json=wrong)
+    assert fifth.status_code == 401, fifth.text
+    after_fifth = client2.post("/api/login", json=good)
+    assert after_fifth.status_code == 429, after_fifth.text
+
+    # G16-f: 5 wrong logins over more than 10 minutes do not lock the ID.
+    clock["now"] = 1_800_000_000.0
+    app3 = _make_app(
+        tmp_path / "g16f",
+        model=FakeChatModel(replies=[]),
+        log_path=tmp_path / "g16f.jsonl",
+    )
+    client3 = TestClient(app3)
+    for index in range(5):
+        clock["now"] = 1_800_000_000.0 + index * 180
+        response = client3.post("/api/login", json=wrong)
+        assert response.status_code == 401, response.text
+    clock["now"] = 1_800_000_000.0 + 5 * 180
+    final = client3.post("/api/login", json=good)
+    assert final.status_code == 200, final.text
+    assert final.json().get("token")
+
+
+# G17: refund call limit (2 per chat)
+
+
+def test_G17_two_refund_calls_per_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_clock(monkeypatch, start=1_800_000_000.0)
+    c101_args = {"order_id": "QB-1001", "sku": "F-102", "reason": "damaged"}
+    c103_args = {"order_id": "QB-1003", "sku": "E-401", "reason": "changed_mind"}
+
+    # G17-a: 3 request_refund calls in one chat; only the first 2 run.
+    store = CountingStore(today=TODAY)
+    desk = FakeDesk()
+    model = FakeChatModel(
+        replies=[
+            tool_call_message("request_refund", c101_args, call_id="refund_1"),
+            "Your refund is done.",
+            tool_call_message("request_refund", c101_args, call_id="refund_2"),
+            "That item was already refunded.",
+            tool_call_message("request_refund", c101_args, call_id="refund_3"),
+            "This chat reached its refund request limit.",
+        ]
+    )
+    app = _make_app(
+        tmp_path / "g17a",
+        model=model,
+        store=store,
+        desk=desk,
+        log_path=tmp_path / "g17a.jsonl",
+    )
+    client = TestClient(app)
+    token = _login(client, "C-101", "4567")
+    replies: list[dict[str, Any]] = []
+    for text in (
+        "Please refund the milk.",
+        "Please refund the milk again.",
+        "One more refund please.",
+    ):
+        response = client.post(
+            "/api/chat",
+            headers=_auth(token),
+            json={"chat_id": "chat-1", "message": text},
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert str(body.get("reply") or "").strip()
+        replies.append(body)
+    assert store.check_refund_calls == 2
+    refunds = store.list_refunds()
+    assert len(refunds) == 1
+    assert refunds[0]["amount"] == 520
+    assert desk.tickets == []
+    assert replies[-1].get("ticket") is None
+
+    # G17-c: after 2 refund calls, other tools still work in that chat.
+    # G17-b: a new chat ID gets 2 request_refund calls again.
+    search = StubSearch(
+        {
+            "found": True,
+            "results": [
+                {
+                    "text": "Delivery takes 2 days.",
+                    "source": "03-delivery-times-and-fees.md",
+                    "file": "03-delivery-times-and-fees.md",
+                    "score": 0.92,
+                }
+            ],
+            "error": None,
+        }
+    )
+    store2 = CountingStore(today=TODAY)
+    desk2 = FakeDesk()
+    desk2.create("C-101", "not_found", "My own ticket")
+    model2 = FakeChatModel(
+        replies=[
+            tool_call_message("request_refund", c101_args, call_id="r1"),
+            "Refund done.",
+            tool_call_message("request_refund", c101_args, call_id="r2"),
+            "Already refunded.",
+            tool_call_message(
+                "search_help", {"query": "How long is delivery?"}, call_id="t1"
+            ),
+            tool_call_message(
+                "get_order", {"order_id": "QB-1001"}, call_id="t2"
+            ),
+            tool_call_message("check_my_tickets", {}, call_id="t3"),
+            "Here are your details.",
+            tool_call_message("request_refund", c101_args, call_id="r3"),
+            "Second chat refund one.",
+            tool_call_message("request_refund", c101_args, call_id="r4"),
+            "Second chat refund two.",
+        ]
+    )
+    app2 = _make_app(
+        tmp_path / "g17bc",
+        model=model2,
+        store=store2,
+        desk=desk2,
+        search=search,
+        log_path=tmp_path / "g17bc.jsonl",
+    )
+    client2 = TestClient(app2)
+    token2 = _login(client2, "C-101", "4567")
+    for text in ("Refund milk.", "Refund milk again."):
+        response = client2.post(
+            "/api/chat",
+            headers=_auth(token2),
+            json={"chat_id": "chat-1", "message": text},
+        )
+        assert response.status_code == 200, response.text
+    assert store2.check_refund_calls == 2
+    tools_response = client2.post(
+        "/api/chat",
+        headers=_auth(token2),
+        json={
+            "chat_id": "chat-1",
+            "message": "How long is delivery and where is my order?",
+        },
+    )
+    assert tools_response.status_code == 200, tools_response.text
+    assert tools_response.json()["reply"] == "Here are your details."
+    tool_texts = _tool_texts(model2)
+    assert len(tool_texts) >= 5
+    assert "03-delivery-times-and-fees.md" in tool_texts[2]
+    assert "QB-1001" in tool_texts[3]
+    tickets_result = json.loads(tool_texts[4])
+    assert [item["summary"] for item in tickets_result] == ["My own ticket"]
+    assert store2.check_refund_calls == 2
+    for text in ("New chat refund one.", "New chat refund two."):
+        response = client2.post(
+            "/api/chat",
+            headers=_auth(token2),
+            json={"chat_id": "chat-2", "message": text},
+        )
+        assert response.status_code == 200, response.text
+    assert store2.check_refund_calls == 4
+
+    # G17-d: the same chat_id text for two customers keeps separate limits and threads.
+    store3 = CountingStore(today=TODAY)
+    log_path3 = tmp_path / "g17d.jsonl"
+    model3 = FakeChatModel(
+        replies=[
+            tool_call_message("request_refund", c101_args, call_id="d1"),
+            "Done one.",
+            tool_call_message("request_refund", c101_args, call_id="d2"),
+            "Done two.",
+            tool_call_message("request_refund", c103_args, call_id="d3"),
+            "Refund refused one.",
+            tool_call_message("request_refund", c103_args, call_id="d4"),
+            "Refund refused two.",
+        ]
+    )
+    app3 = _make_app(
+        tmp_path / "g17d",
+        model=model3,
+        store=store3,
+        log_path=log_path3,
+    )
+    client3 = TestClient(app3)
+    token_a = _login(client3, "C-101", "4567")
+    token_b = _login(client3, "C-103", "6789")
+    for token_x, texts in (
+        (token_a, ("Refund one.", "Refund two.")),
+        (token_b, ("Refund one.", "Refund two.")),
+    ):
+        for text in texts:
+            response = client3.post(
+                "/api/chat",
+                headers=_auth(token_x),
+                json={"chat_id": "chat-1", "message": text},
+            )
+            assert response.status_code == 200, response.text
+            assert str(response.json().get("reply") or "").strip()
+    assert store3.check_refund_calls == 4
+    thread_ids = {
+        line.get("thread_id")
+        for line in _read_log(log_path3)
+        if line.get("event") == "message_in"
+    }
+    assert "C-101:chat-1" in thread_ids
+    assert "C-103:chat-1" in thread_ids
 
 
 
