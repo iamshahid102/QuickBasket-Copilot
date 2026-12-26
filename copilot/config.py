@@ -36,6 +36,15 @@ def _int_setting(name: str) -> int:
     return value
 
 
+def redact_secrets(text: str) -> str:
+    """Replace configured API key values in text with [KEY] (L4, G18)."""
+    for name in ("GOOGLE_API_KEY", "PINECONE_API_KEY", "GEMINI_API_KEY"):
+        secret = os.getenv(name, "").strip()
+        if secret:
+            text = text.replace(secret, "[KEY]")
+    return text
+
+
 def _safe_error_text(exc: Exception) -> str:
     """Hide configured API keys from an error message printed by a check."""
     text = str(exc)
@@ -82,6 +91,7 @@ def get_model() -> BaseChatModel:
         api_key=api_key,
         max_retries=3,
         rate_limiter=rate_limiter,
+        request_timeout=20,
     )
 
 
@@ -98,6 +108,7 @@ def get_embeddings() -> GoogleGenerativeAIEmbeddings:
         model=model_name,
         api_key=api_key,
         output_dimensionality=_int_setting("EMBEDDING_DIM"),
+        request_options={"timeout": 20},
     )
 
 

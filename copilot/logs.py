@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import time
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +12,7 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import ToolMessage
 from langgraph.config import get_config
 
+from copilot import config
 from copilot.safety import mask_pii
 
 _VALID_LEVELS = {"INFO", "WARNING", "ERROR"}
@@ -22,11 +22,7 @@ FALLBACK_REPLY = "Sorry, something went wrong. Please try again."
 
 def _clean_text(text: str) -> str:
     """Remove API key values and hide personal data in text (L4)."""
-    for name in ("GOOGLE_API_KEY", "PINECONE_API_KEY"):
-        secret = os.getenv(name, "").strip()
-        if secret:
-            text = text.replace(secret, "[KEY]")
-    return mask_pii(text)
+    return mask_pii(config.redact_secrets(text))
 
 
 def _clean(value: Any) -> Any:
