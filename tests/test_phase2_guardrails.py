@@ -1572,7 +1572,7 @@ def test_E2_scoring_target_9_of_10(tmp_path: Path) -> None:
     assert rows["N01"]["question"] == cases[0]["question"]
 
     def ask_8(question: str) -> dict[str, Any]:
-        if question == cases[-1]["question"]:
+        if question in {cases[-1]["question"], cases[-2]["question"]}:
             return {"reply": "Yes, we do.", "ticket": None}
         return {"reply": "Not found.", "ticket": None}
 
