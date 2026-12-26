@@ -1,7 +1,7 @@
 # Spec: Customer web chat
 
 - Feature: 07 Customer web chat (W1 to W8)
-- Status: Checked
+- Status: Done
 <!-- Draft = being written. Checked = you checked it against the brief. Done = merged. -->
 
 > A spec says WHAT and WHY. Do not write code, file names or libraries here.
@@ -129,3 +129,4 @@ The client is not available, so these are open points. Each row says what we ass
 ## 8. Change log
 - v1 (2026-12-22): first version (Draft), Phase 2 Feature 7 with Next.js + TypeScript stack, merged with the Phase 1 tech rules.
 - v2 (2026-12-22): Qdrant replaced by Pinecone in the docs/secret checks; checked against brief and technical rules; Status Checked.
+- v3 (2026-12-26): hand checks and final checks passed; Status Done.

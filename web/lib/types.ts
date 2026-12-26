@@ -1,0 +1,56 @@
+/** Request and response types for the QuickBasket backend contract. */
+
+export type LoginRequest = {
+  customer_id: string;
+  last4: string;
+};
+
+export type LoginResponse = {
+  token: string;
+  customer_id: string;
+  name: string;
+};
+
+export type LogoutResponse = {
+  ok: true;
+};
+
+export type ChatTicket = {
+  ticket_id: string;
+  status: string;
+};
+
+export type ChatRequest = {
+  chat_id: string;
+  message: string;
+};
+
+export type ChatResponse = {
+  chat_id: string;
+  reply: string;
+  sources: string[];
+  ticket: ChatTicket | null;
+};
+
+export type TicketSummary = {
+  ticket_id: string;
+  status: string;
+  summary: string;
+  order_id: string | null;
+  staff_reply: string;
+};
+
+export type TicketsResponse = {
+  tickets: TicketSummary[];
+};
+
+export type ApiErrorBody = {
+  detail?: string;
+};
+
+export type UiMessage = {
+  role: "user" | "assistant";
+  text: string;
+  sources: string[];
+  ticket: ChatTicket | null;
+};
