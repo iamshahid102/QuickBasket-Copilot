@@ -7,10 +7,15 @@ import type { TicketSummary } from "@/lib/types";
 type MyTicketsProps = {
   token: string;
   onBack: () => void;
+  onUnauthorized: () => void;
 };
 
 /** List the logged-in customer's tickets with status and staff reply (W5). */
-export default function MyTickets({ token, onBack }: MyTicketsProps) {
+export default function MyTickets({
+  token,
+  onBack,
+  onUnauthorized,
+}: MyTicketsProps) {
   const [tickets, setTickets] = useState<TicketSummary[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -33,9 +38,17 @@ export default function MyTickets({ token, onBack }: MyTicketsProps) {
           return;
         }
         if (caught instanceof ApiError) {
-          setError(
-            caught.detail || "Could not load tickets. Please try again.",
-          );
+          if (caught.status === 401) {
+            onUnauthorized();
+            return;
+          }
+          if (caught.status === 0) {
+            setError("Could not reach the server. Please try again.");
+          } else {
+            setError(
+              caught.detail || "Could not load tickets. Please try again.",
+            );
+          }
         } else {
           setError("Could not load tickets. Please try again.");
         }
@@ -49,7 +62,7 @@ export default function MyTickets({ token, onBack }: MyTicketsProps) {
     return () => {
       active = false;
     };
-  }, [token, refreshCount]);
+  }, [token, refreshCount, onUnauthorized]);
 
   return (
     <section className="tickets-panel" aria-label="My tickets">

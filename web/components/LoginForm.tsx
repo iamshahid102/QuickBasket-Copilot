@@ -6,6 +6,7 @@ import { ApiError, login } from "@/lib/api";
 
 const TOKEN_KEY = "qb_token";
 const NAME_KEY = "qb_name";
+const NOTICE_KEY = "qb_login_notice";
 
 /** Login form for the customer web chat (W1). */
 export default function LoginForm() {
@@ -16,6 +17,11 @@ export default function LoginForm() {
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
+    const notice = sessionStorage.getItem(NOTICE_KEY);
+    if (notice) {
+      sessionStorage.removeItem(NOTICE_KEY);
+      setError(notice);
+    }
     if (sessionStorage.getItem(TOKEN_KEY)) {
       router.replace("/chat");
     }

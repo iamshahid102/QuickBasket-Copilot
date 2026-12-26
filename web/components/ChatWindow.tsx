@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type FormEvent } from "react";
+import { useCallback, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { ApiError, logout, sendChat } from "@/lib/api";
 import type { UiMessage } from "@/lib/types";
@@ -9,6 +9,9 @@ import MyTickets from "./MyTickets";
 
 const TOKEN_KEY = "qb_token";
 const NAME_KEY = "qb_name";
+const NOTICE_KEY = "qb_login_notice";
+const SESSION_EXPIRED_MESSAGE =
+  "Your session has expired. Please log in again.";
 const HANDOVER_MESSAGE = "I want to talk to a person";
 
 type ChatWindowProps = {
@@ -29,6 +32,17 @@ export default function ChatWindow({ token, customerName }: ChatWindowProps) {
   const [view, setView] = useState<ChatView>("chat");
   const [loggingOut, setLoggingOut] = useState(false);
   const sendingRef = useRef(false);
+
+  const handleUnauthorized = useCallback(() => {
+    sessionStorage.removeItem(TOKEN_KEY);
+    sessionStorage.removeItem(NAME_KEY);
+    sessionStorage.setItem(NOTICE_KEY, SESSION_EXPIRED_MESSAGE);
+    setMessages([]);
+    setDraft("");
+    setError("");
+    setView("chat");
+    router.replace("/");
+  }, [router]);
 
   async function sendMessage(text: string) {
     const trimmed = text.trim();
@@ -58,7 +72,22 @@ export default function ChatWindow({ token, customerName }: ChatWindowProps) {
       ]);
     } catch (caught) {
       if (caught instanceof ApiError) {
-        setError(caught.detail || "Something went wrong. Please try again.");
+        if (caught.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        if (caught.status === 429) {
+          setError(
+            caught.detail ||
+              "Too many messages. Please wait a few minutes and try again.",
+          );
+        } else if (caught.status === 0) {
+          setError("Could not reach the server. Please try again.");
+        } else if (caught.status >= 500) {
+          setError("Something went wrong on our side. Please try again.");
+        } else {
+          setError(caught.detail || "Something went wrong. Please try again.");
+        }
       } else {
         setError("Something went wrong. Please try again.");
       }
@@ -97,6 +126,7 @@ export default function ChatWindow({ token, customerName }: ChatWindowProps) {
     } finally {
       sessionStorage.removeItem(TOKEN_KEY);
       sessionStorage.removeItem(NAME_KEY);
+      sessionStorage.removeItem(NOTICE_KEY);
       setMessages([]);
       setDraft("");
       setError("");
@@ -154,7 +184,11 @@ export default function ChatWindow({ token, customerName }: ChatWindowProps) {
       </header>
 
       {view === "tickets" ? (
-        <MyTickets token={token} onBack={() => setView("chat")} />
+        <MyTickets
+          token={token}
+          onBack={() => setView("chat")}
+          onUnauthorized={handleUnauthorized}
+        />
       ) : (
         <>
           <section
