@@ -2,11 +2,17 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import ChatWindow from "@/components/ChatWindow";
 
-/** Minimal authenticated shell; the full chat is built in Task 4. */
+type Session = {
+  token: string;
+  name: string;
+};
+
+/** Chat screen shell and auth guard (W2, W7). */
 export default function ChatPage() {
   const router = useRouter();
-  const [name, setName] = useState<string | null>(null);
+  const [session, setSession] = useState<Session | null>(null);
 
   useEffect(() => {
     const token = sessionStorage.getItem("qb_token");
@@ -14,21 +20,19 @@ export default function ChatPage() {
       router.replace("/");
       return;
     }
-    setName(sessionStorage.getItem("qb_name") || "");
+    setSession({
+      token,
+      name: sessionStorage.getItem("qb_name") || "",
+    });
   }, [router]);
 
-  if (name === null) {
+  if (session === null) {
     return (
-      <main className="chat-placeholder">
-        <p>Loading chat...</p>
+      <main className="chat-page">
+        <p className="chat-loading">Loading chat...</p>
       </main>
     );
   }
 
-  return (
-    <main className="chat-placeholder">
-      <h1>QuickBasket Support</h1>
-      <p>Welcome{name ? `, ${name}` : ""}!</p>
-    </main>
-  );
+  return <ChatWindow token={session.token} customerName={session.name} />;
 }
