@@ -87,6 +87,19 @@ def _read_logs(log_path: Path) -> list[dict[str, Any]]:
     ]
 
 
+def _ticket_desk(folder: Path) -> Any:
+    folder.mkdir(parents=True, exist_ok=True)
+    from copilot.tickets import TicketDesk
+
+    return TicketDesk(db_path=str(folder / "tickets.db"))
+
+
+def _detect_handover(text: str) -> str | None:
+    from copilot.tickets import detect_handover
+
+    return detect_handover(text)
+
+
 def _login(client: TestClient, customer_id: str = "C-101", last4: str = "4567") -> str:
     response = client.post(
         "/api/login",
@@ -725,3 +738,314 @@ def test_A12_logs_customer_id_no_token(tmp_path: Path, monkeypatch) -> None:
     assert "0300-1234567" not in last_text
     assert "[PHONE]" in last_text
     assert len(last_text) <= 500
+
+
+def test_T4T5_api_handover_creates_ticket_and_logs(tmp_path: Path) -> None:
+    folder = tmp_path / "t4-g"
+    desk = _ticket_desk(folder)
+    log_path = folder / "logs" / "copilot.jsonl"
+    model = FakeChatModel(replies=["I can connect you with our team."])
+    client = TestClient(
+        _make_app(folder, model=model, desk=desk, log_path=log_path)
+    )
+    token = _login(client, "C-101", "4567")
+    response = client.post(
+        "/api/chat",
+        headers=_auth(token),
+        json={
+            "chat_id": "chat-1",
+            "message": "I want to talk to a real person",
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ticket"] == {"ticket_id": "T-0001", "status": "open"}
+    reply = body["reply"]
+    assert "T-0001" in reply
+    tail = reply[reply.rfind("T-0001") :]
+    assert "open" in tail.lower()
+    assert reply.rstrip().endswith("Our team replies within 24 hours.")
+    ticket = desk.get("T-0001")
+    assert ticket is not None
+    assert ticket["customer_id"] == "C-101"
+    assert ticket["reason"] == "asked_for_human"
+    assert ticket["priority"] == "normal"
+    assert desk.get("T-0002") is None
+    assert len(desk.for_customer("C-101")) == 1
+    logs = _read_logs(log_path)
+    assert any(
+        line.get("event") == "escalated"
+        and line.get("level") == "INFO"
+        and line.get("reason") == "asked_for_human"
+        and line.get("ticket_id") == "T-0001"
+        for line in logs
+    )
+    assert any(
+        line.get("event") == "ticket_created"
+        and line.get("level") == "INFO"
+        and line.get("ticket_id") == "T-0001"
+        and line.get("reason") == "asked_for_human"
+        and line.get("priority") == "normal"
+        for line in logs
+    )
+
+    safety_folder = tmp_path / "t4-h"
+    safety_desk = _ticket_desk(safety_folder)
+    safety_log = safety_folder / "logs" / "copilot.jsonl"
+    safety_model = FakeChatModel(
+        replies=["Please stop using it immediately."]
+    )
+    safety_client = TestClient(
+        _make_app(
+            safety_folder,
+            model=safety_model,
+            desk=safety_desk,
+            log_path=safety_log,
+        )
+    )
+    safety_token = _login(safety_client, "C-103", "6789")
+    safety_response = safety_client.post(
+        "/api/chat",
+        headers=_auth(safety_token),
+        json={
+            "chat_id": "chat-1",
+            "message": "The kettle gave a shock and smoke came out",
+        },
+    )
+    assert safety_response.status_code == 200, safety_response.text
+    assert safety_response.json()["ticket"] == {
+        "ticket_id": "T-0001",
+        "status": "open",
+    }
+    safety_ticket = safety_desk.get("T-0001")
+    assert safety_ticket is not None
+    assert safety_ticket["customer_id"] == "C-103"
+    assert safety_ticket["reason"] == "safety"
+    assert safety_ticket["priority"] == "urgent"
+
+    phrases = [
+        "human",
+        "real person",
+        "talk to someone",
+        "talk to a person",
+        "customer care",
+        "manager",
+        "agent se baat",
+        "insaan se baat",
+        "kisi se baat",
+        "banday se baat",
+    ]
+    for index, phrase in enumerate(phrases):
+        message = f"Please help me, {phrase}, thank you."
+        assert _detect_handover(message) == "asked_for_human", phrase
+        phrase_folder = tmp_path / f"t5-{index}"
+        phrase_desk = _ticket_desk(phrase_folder)
+        phrase_model = FakeChatModel(
+            replies=["I can connect you with our team."]
+        )
+        phrase_client = TestClient(
+            _make_app(phrase_folder, model=phrase_model, desk=phrase_desk)
+        )
+        phrase_token = _login(phrase_client, "C-101", "4567")
+        phrase_response = phrase_client.post(
+            "/api/chat",
+            headers=_auth(phrase_token),
+            json={"chat_id": "chat-1", "message": message},
+        )
+        assert phrase_response.status_code == 200, (phrase, phrase_response.text)
+        phrase_body = phrase_response.json()
+        assert phrase_body["ticket"] == {
+            "ticket_id": "T-0001",
+            "status": "open",
+        }, phrase
+        phrase_ticket = phrase_desk.get("T-0001")
+        assert phrase_ticket is not None, phrase
+        assert phrase_ticket["reason"] == "asked_for_human", phrase
+        assert phrase_ticket["priority"] == "normal", phrase
+        assert phrase_body["reply"].rstrip().endswith(
+            "Our team replies within 24 hours."
+        ), phrase
+
+    for message in [
+        "HUMAN",
+        "Talk   to   a   person",
+        "BANDAY SE BAAT",
+        "Insaan   Se   Baat",
+    ]:
+        assert _detect_handover(message) == "asked_for_human", message
+
+    for message in [
+        "Where is my order?",
+        "How much is delivery?",
+        "kettle kharab hai",
+    ]:
+        assert _detect_handover(message) is None, message
+
+
+def test_T9_reply_has_ticket_sentence(tmp_path: Path) -> None:
+    folder = tmp_path / "t9"
+    desk = _ticket_desk(folder)
+    log_path = folder / "logs" / "copilot.jsonl"
+    model = FakeChatModel(
+        replies=[
+            "I can connect you with our team.",
+            "I can connect you with our team.",
+        ]
+    )
+    client = TestClient(
+        _make_app(folder, model=model, desk=desk, log_path=log_path)
+    )
+    token = _login(client, "C-101", "4567")
+
+    first = client.post(
+        "/api/chat",
+        headers=_auth(token),
+        json={
+            "chat_id": "chat-1",
+            "message": "I want to talk to a real person",
+        },
+    )
+    assert first.status_code == 200, first.text
+    first_body = first.json()
+    assert first_body["ticket"] == {"ticket_id": "T-0001", "status": "open"}
+    first_reply = first_body["reply"]
+    first_tail = first_reply[first_reply.rfind("T-0001") :]
+    assert "T-0001" in first_tail
+    assert "open" in first_tail.lower()
+    assert first_reply.rstrip().endswith("Our team replies within 24 hours.")
+
+    second = client.post(
+        "/api/chat",
+        headers=_auth(token),
+        json={
+            "chat_id": "chat-1",
+            "message": "I want to talk to a real person",
+        },
+    )
+    assert second.status_code == 200, second.text
+    second_body = second.json()
+    assert second_body["ticket"] == {"ticket_id": "T-0001", "status": "open"}
+    second_reply = second_body["reply"]
+    second_tail = second_reply[second_reply.rfind("T-0001") :]
+    assert "T-0001" in second_tail
+    assert "open" in second_tail.lower()
+    assert second_reply.rstrip().endswith("Our team replies within 24 hours.")
+    assert len(desk.for_customer("C-101")) == 1
+
+    normal_folder = tmp_path / "t9-normal"
+    normal_desk = _ticket_desk(normal_folder)
+    normal_model = FakeChatModel(replies=["Delivery takes 1 to 2 days."])
+    normal_client = TestClient(
+        _make_app(normal_folder, model=normal_model, desk=normal_desk)
+    )
+    normal_token = _login(normal_client, "C-101", "4567")
+    normal = normal_client.post(
+        "/api/chat",
+        headers=_auth(normal_token),
+        json={
+            "chat_id": "chat-1",
+            "message": "How long does delivery take?",
+        },
+    )
+    assert normal.status_code == 200, normal.text
+    normal_body = normal.json()
+    assert normal_body["ticket"] is None
+    assert normal_body["reply"] == "Delivery takes 1 to 2 days."
+    assert "Our team replies within 24 hours." not in normal_body["reply"]
+    assert "T-0001" not in normal_body["reply"]
+    assert normal_desk.for_customer("C-101") == []
+
+
+def test_T13_customers_cannot_approve_or_change_status(tmp_path: Path) -> None:
+    folder = tmp_path / "t13"
+    desk = _ticket_desk(folder)
+    created = desk.create(
+        "C-101",
+        "refund_review",
+        "Refund review for QB-1001 item G-201",
+        category="refund",
+        priority="high",
+        order_id="QB-1001",
+        refund={"sku": "G-201", "amount": 2350, "refund_reason": "damaged"},
+    )
+    assert created["ok"] is True
+    assert created["ticket_id"] == "T-0001"
+
+    app = _make_app(
+        folder,
+        model=FakeChatModel(replies=[]),
+        desk=desk,
+        log_path=folder / "logs" / "copilot.jsonl",
+    )
+    client = TestClient(app)
+    token = _login(client, "C-101", "4567")
+    headers = _auth(token)
+
+    routes: dict[str, set[str]] = {}
+    for route in app.routes:
+        path = getattr(route, "path", "")
+        if path.startswith("/api/"):
+            routes.setdefault(path, set()).update(
+                getattr(route, "methods", set()) or set()
+            )
+    for path, methods in routes.items():
+        lower = path.lower()
+        assert "approve" not in lower
+        assert "reject" not in lower
+        assert "status" not in lower
+        if lower == "/api/tickets":
+            assert "GET" in methods
+            assert not ({"POST", "PUT", "PATCH", "DELETE"} & methods)
+
+    # T13-a: no endpoint approves/rejects or changes a ticket's status.
+    approve = client.post("/api/tickets/T-0001/approve", headers=headers)
+    assert approve.status_code == 404
+    reject = client.post(
+        "/api/tickets/T-0001/reject",
+        headers=headers,
+        json={"reason": "Item was used"},
+    )
+    assert reject.status_code == 404
+    status_post = client.post(
+        "/api/tickets/T-0001/status",
+        headers=headers,
+        json={"status": "resolved"},
+    )
+    assert status_post.status_code == 404
+    patch = client.patch(
+        "/api/tickets/T-0001",
+        headers=headers,
+        json={"status": "resolved"},
+    )
+    assert patch.status_code in (404, 405)
+    after_attempts = desk.get("T-0001")
+    assert after_attempts is not None
+    assert after_attempts["status"] == "open"
+    assert desk.get("T-0002") is None
+
+    # T13-c: tickets cannot be created, edited or deleted through the backend.
+    post_collection = client.post(
+        "/api/tickets",
+        headers=headers,
+        json={"customer_id": "C-101", "summary": "Injected ticket", "status": "open"},
+    )
+    assert post_collection.status_code == 405
+    put_item = client.put(
+        "/api/tickets/T-0001",
+        headers=headers,
+        json={"status": "closed"},
+    )
+    assert put_item.status_code in (404, 405)
+    delete_item = client.delete("/api/tickets/T-0001", headers=headers)
+    assert delete_item.status_code in (404, 405)
+
+    after_refusals = desk.get("T-0001")
+    assert after_refusals is not None
+    assert after_refusals["status"] == "open"
+    assert desk.get("T-0002") is None
+    listed = client.get("/api/tickets", headers=headers)
+    assert listed.status_code == 200
+    tickets = listed.json()["tickets"]
+    assert len(tickets) == 1
+    assert tickets[0]["ticket_id"] == "T-0001"
+    assert tickets[0]["status"] == "open"

@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from copilot.logs import FALLBACK_REPLY, summarize_logs
+from copilot.logs import FALLBACK_REPLY, log_event, summarize_logs
 
 
 def _message_text(message: Any) -> str:
@@ -286,6 +286,213 @@ def _run_rebuild() -> int:
     return 0
 
 
+def _staff_desk() -> Any:
+    """Build the ticket desk from the DB_PATH setting for staff commands."""
+    from copilot import config
+    from copilot.tickets import TicketDesk
+
+    return TicketDesk(db_path=config._setting("DB_PATH"))
+
+
+def _print_staff_tickets(desk: Any) -> int:
+    """Print open tickets, urgent first then oldest first (T11)."""
+    for ticket in desk.open_tickets():
+        order_id = ticket.get("order_id") or "-"
+        print(
+            f"{ticket['ticket_id']}  {ticket['priority']:<7}  "
+            f"{ticket['reason']:<15}  {ticket['customer_id']}  "
+            f"{order_id}  {ticket['summary']}"
+        )
+    return 0
+
+
+def _print_staff_ticket(desk: Any, ticket_id: str) -> int:
+    """Print every T2 field of one ticket (T11)."""
+    ticket = desk.get(ticket_id)
+    if ticket is None:
+        print(f"Ticket {ticket_id} not found.")
+        return 1
+    order_id = ticket.get("order_id") or "-"
+    print(f"Ticket: {ticket['ticket_id']}")
+    print(f"Customer: {ticket['customer_id']}   Order: {order_id}")
+    print(
+        f"Reason: {ticket['reason']}   Category: {ticket['category']}   "
+        f"Priority: {ticket['priority']}   Status: {ticket['status']}"
+    )
+    print(f"Summary: {ticket['summary']}")
+    print(f"Chat summary: {ticket['chat_summary']}")
+    if ticket.get("sku") is not None or ticket.get("amount") is not None:
+        print(
+            f"Refund: SKU {ticket.get('sku') or '-'}, "
+            f"amount {ticket.get('amount') or 0}, "
+            f"reason {ticket.get('refund_reason') or '-'}"
+        )
+    print(f"Created: {ticket['created_at']}   Updated: {ticket['updated_at']}")
+    print(f"Staff reply: {ticket['staff_reply']}")
+    print(f"Internal note: {ticket['internal_note']}")
+    return 0
+
+
+def _staff_store() -> Any:
+    """Build the store from DB_PATH and STORE_TODAY for staff approvals."""
+    from copilot import config
+    from copilot.store import Store
+
+    return Store(today=config.store_today(), db_path=config._setting("DB_PATH"))
+
+
+def _log_ticket_updated(
+    log_path: str | Path, desk: Any, ticket_id: str, status: str
+) -> None:
+    """Write one ticket_updated line for a staff desk change (T12)."""
+    ticket = desk.get(ticket_id)
+    if ticket is None:
+        return
+    log_event(
+        log_path,
+        "ticket_updated",
+        level="INFO",
+        customer_id=ticket.get("customer_id"),
+        ticket_id=ticket_id,
+        status=status,
+    )
+
+
+def _staff_reply(
+    desk: Any, args: list[str], log_path: str | Path
+) -> int:
+    """Save a staff reply and log the waiting_on_customer status (T11)."""
+    if len(args) < 2 or not args[1].strip():
+        print("Please give a ticket ID and reply text.")
+        return 1
+    ticket_id = args[1]
+    text = " ".join(args[2:]).strip()
+    if not text:
+        print("Please give the reply text.")
+        return 1
+    result = desk.reply(ticket_id, text)
+    if not result.get("ok"):
+        print(result.get("error", "Reply could not be saved."))
+        return 1
+    _log_ticket_updated(log_path, desk, ticket_id, "waiting_on_customer")
+    print(f"Reply saved for {ticket_id}. Status: waiting_on_customer.")
+    return 0
+
+
+def _staff_status(
+    desk: Any, args: list[str], log_path: str | Path
+) -> int:
+    """Change a ticket status along the T3 moves and log it (T11)."""
+    if len(args) < 3 or not args[1].strip() or not args[2].strip():
+        print("Please give a ticket ID and a status, like: staff status T-0001 resolved")
+        return 1
+    ticket_id = args[1]
+    status = args[2]
+    result = desk.set_status(ticket_id, status)
+    if not result.get("ok"):
+        print(
+            f"Cannot change ticket {ticket_id} status to '{status}': "
+            f"{result.get('error', 'Status change failed.')}"
+        )
+        return 1
+    _log_ticket_updated(log_path, desk, ticket_id, status)
+    print(f"Ticket {ticket_id} status changed to {status}.")
+    return 0
+
+
+def _staff_approve(
+    desk: Any, args: list[str], log_path: str | Path
+) -> int:
+    """Approve a refund ticket through the shared re-check function (T11)."""
+    from copilot.tickets import approve_refund_ticket
+
+    if len(args) < 2 or not args[1].strip():
+        print("Please give a ticket ID, like T-0001.")
+        return 1
+    ticket_id = args[1]
+    try:
+        store = _staff_store()
+    except RuntimeError as exc:
+        print(str(exc))
+        return 1
+    result = approve_refund_ticket(desk, store, ticket_id)
+    if not result.get("ok"):
+        print(result.get("error", "Refund approval failed."))
+        return 1
+    ticket = desk.get(ticket_id)
+    customer_id = ticket.get("customer_id") if isinstance(ticket, dict) else None
+    log_event(
+        log_path,
+        "refund_paid",
+        level="INFO",
+        customer_id=customer_id,
+        ticket_id=ticket_id,
+        refund_id=result["refund_id"],
+        amount=result["amount"],
+    )
+    _log_ticket_updated(log_path, desk, ticket_id, "resolved")
+    print(
+        f"Refund {result['refund_id']} paid: {result['amount']}. "
+        f"Ticket {ticket_id} resolved."
+    )
+    return 0
+
+
+def _staff_reject(
+    desk: Any, args: list[str], log_path: str | Path
+) -> int:
+    """Reject a refund ticket with a reason and log the status (T11)."""
+    from copilot.tickets import reject_refund_ticket
+
+    if len(args) < 2 or not args[1].strip():
+        print("Please give a ticket ID and a reason.")
+        return 1
+    ticket_id = args[1]
+    reason = " ".join(args[2:]).strip()
+    result = reject_refund_ticket(desk, ticket_id, reason)
+    if not result.get("ok"):
+        print(result.get("error", "Refund rejection failed."))
+        return 1
+    _log_ticket_updated(log_path, desk, ticket_id, "resolved")
+    print(f"Ticket {ticket_id} resolved: refund rejected.")
+    return 0
+
+
+def _run_staff(args: list[str]) -> int:
+    """Run the staff desk commands against DB_PATH (T11)."""
+    usage = (
+        'Usage: python -m copilot.cli staff tickets | ticket T-0001 | '
+        'reply T-0001 "text" | status T-0001 resolved | '
+        'approve T-0001 | reject T-0001 "reason"'
+    )
+    if not args:
+        print(usage)
+        return 1
+    try:
+        desk = _staff_desk()
+    except RuntimeError as exc:
+        print(str(exc))
+        return 1
+    command = args[0]
+    if command == "tickets":
+        return _print_staff_tickets(desk)
+    if command == "ticket":
+        if len(args) < 2:
+            print("Please give a ticket ID, like T-0001.")
+            return 1
+        return _print_staff_ticket(desk, args[1])
+    if command == "reply":
+        return _staff_reply(desk, args, _log_path())
+    if command == "status":
+        return _staff_status(desk, args, _log_path())
+    if command == "approve":
+        return _staff_approve(desk, args, _log_path())
+    if command == "reject":
+        return _staff_reject(desk, args, _log_path())
+    print(usage)
+    return 1
+
+
 def _run_chat() -> int:
     """Start the real terminal chat with the configured model."""
     from copilot.agent import build_agent
@@ -338,8 +545,10 @@ def main(argv: list[str] | None = None) -> int:
         return _show_summary(path)
     if command == "rebuild-index":
         return _run_rebuild()
+    if command == "staff":
+        return _run_staff(args[1:])
     print(
-        'Usage: python -m copilot.cli chat | triage "message" | logs | logs --last 20 | rebuild-index'
+        'Usage: python -m copilot.cli chat | triage "message" | logs | logs --last 20 | rebuild-index | staff tickets'
     )
     return 1
 

@@ -19,7 +19,9 @@ from copilot.customer_agent import (
 )
 from copilot.knowledge import HelpSearch
 from copilot.logs import log_event
+from copilot.safety import mask_pii
 from copilot.store import Store
+from copilot.tickets import REASONS, detect_handover
 
 CHAT_ERROR_REPLY = (
     "Sorry, something went wrong on our side. "
@@ -70,6 +72,11 @@ def _default_desk() -> Any:
     return TicketDesk(db_path=config._setting("DB_PATH"))
 
 
+def _default_store() -> Store:
+    """Build the SQLite-backed store from backend settings (T1, X3)."""
+    return Store(today=config.store_today(), db_path=config._setting("DB_PATH"))
+
+
 def _append_ticket_sentence(reply: str, ticket: dict[str, Any]) -> str:
     """End the reply with the ticket number, status and 24-hours sentence (T9)."""
     ticket_id = str(ticket.get("ticket_id") or "")
@@ -100,7 +107,7 @@ def create_app(
 ) -> FastAPI:
     """Create a FastAPI app with its own sessions, rate state and agent."""
     own_model = model if model is not None else config.get_model()
-    own_store = store if store is not None else Store(today=config.store_today())
+    own_store = store if store is not None else _default_store()
     own_desk = desk if desk is not None else _default_desk()
     own_search = search if search is not None else _default_search()
     own_customers = customers if customers is not None else load_customers()
@@ -206,6 +213,68 @@ def create_app(
         customer_id: str = Depends(current_customer),
     ) -> dict[str, Any]:
         """Run one customer message, add the ticket sentence and never crash (A9, A11)."""
+        handover_reason = detect_handover(body.message)
+        handover_ticket: dict[str, str] | None = None
+        if handover_reason is not None:
+            try:
+                summary = mask_pii(body.message).strip()[:200] or "Customer handover"
+                created = own_desk.create(
+                    customer_id,
+                    handover_reason,
+                    summary,
+                    chat_summary=body.message,
+                )
+                if isinstance(created, dict) and created.get("ok") and created.get("ticket_id"):
+                    ticket_id = str(created["ticket_id"])
+                    status = str(created.get("status") or "open")
+                    handover_ticket = {"ticket_id": ticket_id, "status": status}
+                    log_event(
+                        log_path,
+                        "escalated",
+                        level="INFO",
+                        customer_id=customer_id,
+                        reason=handover_reason,
+                        ticket_id=ticket_id,
+                    )
+                    if created.get("existing"):
+                        log_event(
+                            log_path,
+                            "ticket_updated",
+                            level="INFO",
+                            customer_id=customer_id,
+                            ticket_id=ticket_id,
+                            status=status,
+                        )
+                    else:
+                        row = (
+                            own_desk.get(ticket_id)
+                            if callable(getattr(own_desk, "get", None))
+                            else None
+                        )
+                        priority = (
+                            str(row.get("priority"))
+                            if isinstance(row, dict) and row.get("priority")
+                            else REASONS.get(handover_reason, "normal")
+                        )
+                        log_event(
+                            log_path,
+                            "ticket_created",
+                            level="INFO",
+                            customer_id=customer_id,
+                            ticket_id=ticket_id,
+                            reason=handover_reason,
+                            priority=priority,
+                        )
+            except Exception as exc:
+                log_event(
+                    log_path,
+                    "error",
+                    level="ERROR",
+                    customer_id=customer_id,
+                    where="handover ticket",
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+
         try:
             result = chat_once(agent, customer_id, body.chat_id, body.message)
         except Exception as exc:
@@ -217,23 +286,33 @@ def create_app(
                 where="customer agent",
                 error=f"{type(exc).__name__}: {exc}",
             )
+            error_reply = CHAT_ERROR_REPLY
+            if handover_ticket is not None:
+                error_reply = _append_ticket_sentence(error_reply, handover_ticket)
             return {
                 "chat_id": body.chat_id,
-                "reply": CHAT_ERROR_REPLY,
+                "reply": error_reply,
                 "sources": [],
-                "ticket": None,
+                "ticket": handover_ticket,
             }
 
         reply = str(result.get("reply") or CHAT_ERROR_REPLY)
         sources = [str(item) for item in (result.get("sources") or [])]
-        ticket = result.get("ticket")
+        result_ticket = result.get("ticket")
+        ticket = (
+            handover_ticket
+            if handover_ticket is not None
+            else result_ticket if isinstance(result_ticket, dict) else None
+        )
         if isinstance(ticket, dict) and ticket.get("ticket_id"):
             reply = _append_ticket_sentence(reply, ticket)
+        else:
+            ticket = None
         return {
             "chat_id": body.chat_id,
             "reply": reply,
             "sources": sources,
-            "ticket": ticket if isinstance(ticket, dict) else None,
+            "ticket": ticket,
         }
 
     return app
