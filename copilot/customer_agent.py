@@ -475,7 +475,7 @@ def _customer_instructions() -> str:
         'as "From: <source>".\n'
         "- When you call search_help, pass the customer's full question text "
         "unchanged as the query; do not shorten or rewrite it.\n"
-        "- If search_help says not found, say that the help center has no answer "
+        "- If search_help says not found, say \"That is not in the help center\" "
         "and offer a ticket. Never guess.\n"
         "- Get every order fact from tools. Never invent an order, date, price or status.\n"
         "- When the customer asks for a refund or reports a spoiled, damaged, missing "

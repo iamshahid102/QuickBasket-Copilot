@@ -91,6 +91,7 @@ def get_model() -> BaseChatModel:
         api_key=api_key,
         max_retries=3,
         rate_limiter=rate_limiter,
+        request_timeout=20,
     )
 
 
@@ -107,6 +108,7 @@ def get_embeddings() -> GoogleGenerativeAIEmbeddings:
         model=model_name,
         api_key=api_key,
         output_dimensionality=_int_setting("EMBEDDING_DIM"),
+        request_options={"timeout": 20},
     )
 
 
