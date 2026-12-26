@@ -36,6 +36,15 @@ def _int_setting(name: str) -> int:
     return value
 
 
+def redact_secrets(text: str) -> str:
+    """Replace configured API key values in text with [KEY] (L4, G18)."""
+    for name in ("GOOGLE_API_KEY", "PINECONE_API_KEY", "GEMINI_API_KEY"):
+        secret = os.getenv(name, "").strip()
+        if secret:
+            text = text.replace(secret, "[KEY]")
+    return text
+
+
 def _safe_error_text(exc: Exception) -> str:
     """Hide configured API keys from an error message printed by a check."""
     text = str(exc)
