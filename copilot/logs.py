@@ -119,7 +119,9 @@ def format_log_line(line: dict[str, Any]) -> str:
     return _clean_text(text).replace("\n", " ").replace("\r", " ")
 
 
-def last_log_lines(path: str | Path, count: int) -> list[str]:
+def last_log_lines(
+    path: str | Path, count: int, *, include_error_details: bool = True,
+) -> list[str]:
     """Keep the last valid records in file order, skipping incomplete writes."""
     source = Path(path)
     if count <= 0 or not source.is_file():
@@ -132,6 +134,10 @@ def last_log_lines(path: str | Path, count: int) -> list[str]:
             except json.JSONDecodeError:
                 continue
             if isinstance(record, dict):
+                if not include_error_details and record.get("event") == "error":
+                    # Older logs may contain exception messages and local paths (SB10).
+                    record["where"] = "Operation failed."
+                    record.pop("error", None)
                 recent.append(record)
     return [format_log_line(record) for record in recent]
 

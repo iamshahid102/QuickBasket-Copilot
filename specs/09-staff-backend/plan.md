@@ -5,7 +5,7 @@
 > A plan says HOW. Do not add new rules here. If a rule is missing, add it to the spec first.
 
 ## 1. Approach
-Add staff routes to the existing FastAPI app in `copilot/api.py`; do not start a second server. Keep staff sessions in their own dictionary inside `create_app`, separate from customer sessions. Build one staff agent from the existing Phase 1 `build_agent` with the same store, model and log path. Use a small helper module to run the agent, collect tool steps and return a waiting refund as data. Reuse the existing ticket desk, triage, logs and refund helpers. Keep every existing customer route and Phase 1 CLI path unchanged. Use one configured origin. Validate the token against the required role before running each protected handler.
+Add staff routes to the existing FastAPI app in `copilot/api.py`; do not start a second server. Keep staff sessions in their own set inside `create_app`, separate from customer sessions. Build one staff agent from the existing Phase 1 `build_agent` with the same store, model and log path. Use a small helper module to run the agent, collect tool steps and return a waiting refund as data. Reuse the existing ticket desk, triage, logs and refund helpers. Keep every existing customer route and Phase 1 CLI path unchanged. Use one configured origin. Validate the token against the required role before running each protected handler.
 
 ## 2. Files
 | File | New or changed | What it does |
@@ -20,13 +20,7 @@ Add staff routes to the existing FastAPI app in `copilot/api.py`; do not start a
 | `TECH-REQUIREMENTS-PHASE-2.md` | Changed | Add the staff settings, endpoints, contract and log event |
 
 ## 3. Data
-Staff sessions live in memory inside one app instance:
-
-```
-app.state.staff_sessions = {
-  "staff-token": {"name": "Support staff"}
-}
-```
+Each app keeps a private set of valid staff tokens in the `create_app` closure. Login returns the fixed display name `Support staff`. Logout removes the token from the set.
 
 Staff chat response example:
 
@@ -66,7 +60,7 @@ POST /api/staff/tickets/T-0001/reject-refund -> {"ok": true}
 | `run_staff_message(agent, chat_id, message, log_path)` | built agent, chat ID, text, log path | `{"reply", "tool_steps", "pending_approval"}` | SB3, SB4, SB5 |
 | `resume_staff_message(agent, chat_id, decision, reason, log_path)` | built agent, chat ID, `approve` or `reject`, reason, log path | same shape after `resume_with_decision` | SB4, SB5 |
 | `format_log_line(line)` | one decoded log dict | one short readable line | SB6 |
-| `last_log_lines(path, count)` | log path, count | last `count` readable lines | SB6 |
+| `last_log_lines(path, count, *, include_error_details=True)` | log path, count, optional error detail flag | The staff API passes `False` to hide internal exception details. CLI output stays unchanged. | SB6, SB10 |
 | `create_app(..., staff_password=None)` | existing arguments plus staff settings | FastAPI app with staff routes and one shared origin | SB1 to SB10 |
 
 Endpoint table (all need a staff token except login):
@@ -86,7 +80,7 @@ Endpoint table (all need a staff token except login):
 | `POST /api/staff/tickets/{ticket_id}/approve-refund` | none | refund result and logs | SB8 |
 | `POST /api/staff/tickets/{ticket_id}/reject-refund` | `{"reason": "..."}` | desk result and logs | SB8 |
 
-The staff agent is built with `build_agent(model=own_model, store=own_store, log_path=log_path)` once per app. Each staff `chat_id` uses the thread ID `f"staff:{chat_id}"`. `run_staff_message` mirrors `copilot.cli._stream_run` and `resume_staff_message` calls `resume_with_decision`. A `staff_login` event is written for each login try, with `ok` only.
+The staff agent is built with `build_agent(model=own_model, store=own_store, log_path=log_path)` once per app. Each staff `chat_id` uses the thread ID `f"staff:{chat_id}"`. `run_staff_message` invokes the graph and collects tool steps from the current turn and `resume_staff_message` calls `resume_with_decision`. A `staff_login` event is written for each login try, with `ok` only.
 
 ## 5. Screens
 No screens in this feature. The staff page calls these routes; see `specs/10-staff-web/spec.md`.
@@ -96,20 +90,20 @@ No screens in this feature. The staff page calls these routes; see `specs/10-sta
 |---|---|---|
 | `test_SB1_staff_login_and_missing_password` | SB1-a to SB1-d | `tests/test_staff_api.py` |
 | `test_SB2_staff_token_isolation_and_logout` | SB2-a to SB2-e | `tests/test_staff_api.py` |
-| `test_SB3_staff_chat_tool_steps_and_guardrails` | SB3-a to SB3-f | `tests/test_staff_api.py` |
+| `test_SB3_staff_chat_tool_steps_and_guardrails`, `test_SB3_error_and_model_limit` | SB3-a to SB3-f | `tests/test_staff_api.py` |
 | `test_SB4_staff_approval_approve_reject_and_errors` | SB4-a to SB4-f | `tests/test_staff_api.py` |
-| `test_SB5_staff_approval_sequence_and_refund_limit` | SB5-a, SB5-b | `tests/test_staff_api.py` |
+| `test_SB5_sequential_approvals_and_limit` | SB5-a, SB5-b | `tests/test_staff_api.py` |
 | `test_SB6_staff_logs_summary_lines_and_limits` | SB6-a to SB6-d | `tests/test_staff_api.py` |
 | `test_SB7_staff_triage_ok_empty_and_error` | SB7-a to SB7-c | `tests/test_staff_api.py` |
-| `test_SB8_staff_ticket_desk_routes` | SB8-a to SB8-g | `tests/test_staff_api.py` |
+| `test_SB8_staff_ticket_desk_routes`, `test_SB8_refund_decisions` | SB8-a to SB8-g | `tests/test_staff_api.py` |
 | `test_SB9_cors_and_existing_routes` | SB9-a to SB9-d | `tests/test_staff_api.py` |
-| `test_SB10_no_secrets_in_responses_or_logs` | SB10-a, SB10-b | `tests/test_staff_api.py` |
+| `test_SB10_no_secrets_in_responses_or_logs`, `test_SB10_staff_logs_hide_exception_details` | SB10-a, SB10-b | `tests/test_staff_api.py` |
 
 Tests build apps with `create_app(model=fake_model, store=Store(today="2026-12-21"), desk=TicketDesk(":memory:"), search=fake_search, customers=..., log_path=tmp_path / "copilot.jsonl", staff_password="test-staff", frontend_origin="http://localhost:3000")`. Use `FakeChatModel` and existing fakes from `tests/fakes.py`; never use real keys or the network.
 
 ## 7. Risks
 - Adding `create_app` settings must not break the many existing calls in tests. Both new arguments default to safe values and never call `_setting` for a required key, so old tests run without a staff password.
-- Staff and customer sessions can mix if one dictionary is used. Keep two dictionaries and two token checks; add isolation tests.
+- Staff and customer sessions can mix if one dictionary is used. Keep separate session stores and two token checks; add isolation tests.
 - The staff chat agent has its own checkpointer. Two staff chats must not share memory; tests use different `chat_id` values.
 - Building the staff agent for every app may add startup cost or call the model on tests. It must use the passed fake model, not create a new one.
 - Extracting log line formatting must not change CLI `logs --last 20` output; existing L8 tests must stay green.

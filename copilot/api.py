@@ -314,7 +314,7 @@ def create_app(
             raise HTTPException(400, "last must be an integer from 1 to 200.")
         return {
             "summary": summarize_logs(log_path),
-            "lines": last_log_lines(log_path, count),
+            "lines": last_log_lines(log_path, count, include_error_details=False),
         }
 
     @app.post("/api/staff/triage", dependencies=[Depends(require_staff)])

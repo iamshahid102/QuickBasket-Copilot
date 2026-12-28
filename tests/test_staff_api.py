@@ -440,3 +440,19 @@ def test_SB10_no_secrets_in_responses_or_logs(tmp_path: Path, monkeypatch: pytes
     assert set(entry) == {"time", "level", "event", "ok"}
     assert entry["ok"] is True
     assert all(value not in login.text for value in private[:-1])
+
+
+def test_SB10_staff_logs_hide_exception_details(tmp_path: Path) -> None:
+    """Legacy error records must not expose internal paths to the browser."""
+    path = tmp_path / "events.jsonl"
+    client, _, _ = staff_chat(path, [])
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({
+            "event": "error", "level": "ERROR", "time": "2026-12-21T10:15:00",
+            "where": "customer agent", "error": "OSError: /private/internal/file",
+        }) + "\n")
+    response = client.get("/api/staff/logs?last=1")
+    assert response.status_code == 200
+    assert response.json()["summary"]["errors"] == 1
+    assert "10:15:00 ERROR error" in response.text
+    assert "/private/" not in response.text and "OSError" not in response.text
