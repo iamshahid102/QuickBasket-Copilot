@@ -2,19 +2,19 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { ApiError, login } from "@/lib/api";
+import type { LoginFormProps } from "@/lib/types";
+import { ApiError, clearSession, login } from "@/lib/api";
 
 const TOKEN_KEY = "qb_token";
 const NAME_KEY = "qb_name";
 const NOTICE_KEY = "qb_login_notice";
 
 /** Login form for the customer web chat (W1). */
-export default function LoginForm() {
+export default function LoginForm({ submitting, setSubmitting }: LoginFormProps) {
   const router = useRouter();
   const [customerId, setCustomerId] = useState("");
   const [last4, setLast4] = useState("");
   const [error, setError] = useState("");
-  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     const notice = sessionStorage.getItem(NOTICE_KEY);
@@ -22,10 +22,7 @@ export default function LoginForm() {
       sessionStorage.removeItem(NOTICE_KEY);
       setError(notice);
     }
-    if (sessionStorage.getItem(TOKEN_KEY)) {
-      router.replace("/chat");
-    }
-  }, [router]);
+  }, []);
 
   function handleLast4Change(value: string) {
     setLast4(value.replace(/\D/g, "").slice(0, 4));
@@ -42,6 +39,7 @@ export default function LoginForm() {
 
     try {
       const result = await login(customerId.trim(), last4);
+      clearSession();
       sessionStorage.setItem(TOKEN_KEY, result.token);
       sessionStorage.setItem(NAME_KEY, result.name);
       router.replace("/chat");
@@ -59,7 +57,6 @@ export default function LoginForm() {
       } else {
         setError("Something went wrong. Please try again.");
       }
-    } finally {
       setSubmitting(false);
     }
   }

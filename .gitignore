@@ -15,12 +15,21 @@ logs/
 # Phase 2: SQLite database
 db/
 
-# Phase 2: Next.js frontend
+# Shared Next.js frontend
 web/node_modules/
 web/.next/
 web/out/
 web/.env.local
 web/.env*.local
 web/next-env.d.ts
+web/*.tsbuildinfo
+
+# Ignore any local output from the former staff app layout
+staff-web/node_modules/
+staff-web/.next/
+staff-web/out/
+staff-web/.env.local
+staff-web/.env*.local
+staff-web/next-env.d.ts
 
 .DS_Store

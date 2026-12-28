@@ -1,7 +1,7 @@
 # Spec: Staff web page
 
 - Feature: 10 Staff web page (SW1 to SW8)
-- Status: Draft
+- Status: Done
 <!-- Draft = being written. Checked = you checked it against the brief. Done = merged. -->
 
 > A spec says WHAT and WHY. Do not write code, file names or libraries here.
@@ -134,3 +134,4 @@ The client is not available, so these are open points. Each row says what we ass
 ## 8. Change log
 - v1 (2026-12-26): first version (Draft). Separate staff Next.js page for the Phase 1 copilot, sharing the customer backend. Awaiting review and approval.
 - v2 (2026-12-26, Draft): Shared login and role-based access in the existing app. Awaiting review.
+- v3 (2026-12-28, Done): Verified SW1 to SW8 on the feature branch. TypeScript, the production build, the secret scan and 386 offline tests passed. Chrome checks covered both roles in separate tabs with an isolated FastAPI backend and scripted responses.

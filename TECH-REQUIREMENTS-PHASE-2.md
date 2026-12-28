@@ -96,7 +96,7 @@ quickbasket-copilot/
 | `MIN_SCORE` | `0.6` | The search cutoff (K7). Tune it with your evals |
 | `DB_PATH` | `db/quickbasket.db` | The SQLite file for tickets and refunds |
 | `FRONTEND_ORIGIN` | `http://localhost:3000` | Single allowed browser origin for both roles (SB9) |
-| `STAFF_PASSWORD` | `change-me-before-use` | The shared staff page password. Never put it in frontend files or logs (SB1) |
+| `STAFF_PASSWORD` | empty (staff login disabled) | The shared staff page password. Never put it in frontend files or logs (SB1) |
 | `MAX_MESSAGES_PER_10_MIN` | `20` | G15 |
 
 ### Frontend settings (`web/.env.local`)
@@ -251,6 +251,8 @@ The rest of these documents write the uv form. With pip, drop `uv run`.
 In `POST /api/chat`, **before** the agent runs, `detect_handover(message)` decides if a ticket is needed (T4: safety, legal, asked for a person). Then the agent answers. If a ticket was created or found, the reply ends with its number, its status and "Our team replies within 24 hours." (T9).
 
 ### Staff routes (Feature 9)
+
+Both login routes share the single CORS origin in `FRONTEND_ORIGIN`. Only successful login returns a bearer token. Staff validation errors omit submitted input. Mask credentials in log text and protected responses. Each login attempt records `staff_login` with only `ok` alongside time, level and event.
 
 The same app serves the staff page. Staff tokens live in a separate in-memory store from customer tokens. All routes need `Authorization: Bearer <staff token>` except staff login. The staff chat uses `build_agent` (the Phase 1 agent) and thread ID `staff:<chat_id>`.
 

@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import secrets
 import time
+from collections.abc import AsyncIterator
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from copilot import config
@@ -19,10 +24,28 @@ from copilot.customer_agent import (
     load_customers,
 )
 from copilot.knowledge import HelpSearch
-from copilot.logs import log_event
+from copilot.logs import (
+    last_log_lines,
+    log_event,
+    redact_credentials,
+    request_password,
+    summarize_logs,
+)
 from copilot.safety import mask_pii
+from copilot.staff_chat import (
+    NoPendingRefund,
+    StaffChat,
+    resume_staff_message,
+    run_staff_message,
+)
 from copilot.store import Store
-from copilot.tickets import REASONS, detect_handover
+from copilot.tickets import (
+    REASONS,
+    approve_refund_ticket,
+    detect_handover,
+    reject_refund_ticket,
+)
+from copilot.triage import TicketTriage, triage_message
 
 CHAT_ERROR_REPLY = (
     "Sorry, something went wrong on our side. "
@@ -32,6 +55,24 @@ RATE_LIMIT_DETAIL = "Too many messages. Please wait a few minutes and try again.
 LOGIN_LOCK_DETAIL = "Too many tries. Try again in 10 minutes."
 WINDOW_SECONDS = 600
 MAX_WRONG_LOGINS = 5
+
+
+def _safe_fields(value: Any) -> Any:
+    """Redact string values without altering the JSON schema."""
+    if isinstance(value, str):
+        return redact_credentials(value)
+    if isinstance(value, list):
+        return [_safe_fields(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _safe_fields(item) for key, item in value.items()}
+    return value
+
+
+class ProtectedResponse(JSONResponse):
+    """Prevent credentials in free text from reaching the browser."""
+
+    def render(self, content: Any) -> bytes:
+        return super().render(_safe_fields(content))
 
 
 def _now() -> float:
@@ -44,6 +85,26 @@ class LoginRequest(BaseModel):
 
     customer_id: Any
     last4: Any
+
+
+class StaffLoginRequest(BaseModel):
+    """Handle invalid password types with the same generic login failure."""
+
+    password: Any = None
+
+
+class TriageRequest(BaseModel):
+    """One support message for staff classification."""
+
+    message: str
+
+
+class ApprovalRequest(BaseModel):
+    """Staff decision for the pending refund in one chat."""
+
+    chat_id: str
+    decision: str
+    reason: str = ""
 
 
 class ChatRequest(BaseModel):
@@ -114,6 +175,7 @@ def create_app(
     log_path: str | Path = "logs/copilot.jsonl",
     frontend_origin: str | None = None,
     max_messages: int | None = None,
+    staff_password: str | None = None,
 ) -> FastAPI:
     """Create a FastAPI app with its own sessions, rate state and agent."""
     own_model = model if model is not None else config.get_model()
@@ -133,6 +195,8 @@ def create_app(
     )
 
     sessions: dict[str, str] = {}
+    staff_sessions: set[str] = set()
+    password = config.staff_password() if staff_password is None else staff_password
     message_times: dict[str, list[float]] = {}
     login_failures: dict[str, list[float]] = {}
     locks: dict[str, float] = {}
@@ -145,7 +209,29 @@ def create_app(
         log_path=log_path,
     )
 
-    app = FastAPI(title="QuickBasket Customer Assistant")
+    staff_agent = StaffChat(own_model, own_store, log_path)
+
+    async def credential_scope() -> AsyncIterator[None]:
+        """Scope log and response masking to this app's request."""
+        marker = request_password.set(password)
+        try:
+            yield
+        finally:
+            request_password.reset(marker)
+
+    app = FastAPI(
+        title="QuickBasket Support Copilot",
+        dependencies=[Depends(credential_scope)],
+        default_response_class=ProtectedResponse,
+    )
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+        """Keep malformed staff input out of validation responses."""
+        if request.url.path.startswith("/api/staff/"):
+            return JSONResponse({"detail": "Invalid staff request."}, status_code=422)
+        return await request_validation_exception_handler(request, exc)
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[own_origin],
@@ -170,12 +256,152 @@ def create_app(
         """Return the logged-in customer ID for a valid bearer token (A2, A3)."""
         return sessions[token]
 
+    def require_staff(request: Request) -> str:
+        """Authorize only staff sessions issued by this app."""
+        token = _bearer_token(request.headers.get("authorization"))
+        if token is None or token not in staff_sessions:
+            raise HTTPException(status_code=401, detail="Not authenticated.")
+        return token
+
+    @app.post("/api/staff/login", response_class=JSONResponse)
+    def staff_login(body: StaffLoginRequest) -> dict[str, str]:
+        """Authenticate staff without writing credentials to the audit log."""
+        ok = (
+            bool(password)
+            and isinstance(body.password, str)
+            and secrets.compare_digest(body.password.encode(), password.encode())
+        )
+        log_event(log_path, "staff_login", level="INFO" if ok else "WARNING", ok=ok)
+        if not password:
+            raise HTTPException(status_code=503, detail="Staff login is not configured.")
+        if not ok:
+            raise HTTPException(status_code=401, detail="Wrong staff password.")
+        token = secrets.token_urlsafe(32)
+        staff_sessions.add(token)
+        return {"token": token, "name": "Support staff"}
+
+    @app.post("/api/staff/logout")
+    def staff_logout(token: str = Depends(require_staff)) -> dict[str, bool]:
+        """Revoke this staff session without changing customer sessions."""
+        staff_sessions.discard(token)
+        return {"ok": True}
+
+    @app.post("/api/staff/chat", dependencies=[Depends(require_staff)])
+    def staff_chat(body: ChatRequest) -> dict[str, Any]:
+        """Run one protected Phase 1 chat turn."""
+        result = run_staff_message(staff_agent, body.chat_id, redact_credentials(body.message), log_path)
+        return {"chat_id": body.chat_id, **result}
+
+    @app.post("/api/staff/chat/approval", dependencies=[Depends(require_staff)])
+    def staff_approval(body: ApprovalRequest) -> dict[str, Any]:
+        """Apply a decision only to the selected waiting chat."""
+        if body.decision not in {"approve", "reject"}:
+            raise HTTPException(400, "Decision must be approve or reject.")
+        try:
+            result = resume_staff_message(
+                staff_agent, body.chat_id, body.decision, redact_credentials(body.reason), log_path
+            )
+        except NoPendingRefund:
+            raise HTTPException(409, "No refund waiting for approval.") from None
+        return {"chat_id": body.chat_id, **result}
+
+    @app.get("/api/staff/logs", dependencies=[Depends(require_staff)])
+    def staff_logs(last: str = "20") -> dict[str, Any]:
+        """Return full log counts and a bounded list of readable records."""
+        digits = last.lstrip("0")
+        count = int(digits) if digits.isdecimal() and len(digits) <= 3 else 0
+        if not 1 <= count <= 200:
+            raise HTTPException(400, "last must be an integer from 1 to 200.")
+        return {
+            "summary": summarize_logs(log_path),
+            "lines": last_log_lines(log_path, count, include_error_details=False),
+        }
+
+    @app.post("/api/staff/triage", dependencies=[Depends(require_staff)])
+    def staff_triage(body: TriageRequest) -> TicketTriage:
+        """Classify one message without opening a ticket (SB7)."""
+        if not body.message.strip():
+            raise HTTPException(400, "Please give a message to triage.")
+        try:
+            return triage_message(redact_credentials(body.message), own_model)
+        except Exception as exc:
+            # Validation errors may include private model output.
+            log_event(log_path, "error", where="staff triage", error=type(exc).__name__)
+            raise HTTPException(503, "Triage is unavailable. Please try again.") from None
+
+    tickets = APIRouter(prefix="/api/staff/tickets", dependencies=[Depends(require_staff)])
+    # Keep competing staff decisions from interleaving a refund and its status change.
+    ticket_lock = Lock()
+
+    @tickets.get("")
+    def staff_tickets() -> dict[str, Any]:
+        """Show open tickets in the desk's priority order."""
+        return {"tickets": own_desk.open_tickets()}
+
+    @tickets.get("/{ticket_id}")
+    def staff_ticket(ticket_id: str) -> dict[str, Any]:
+        """Return full ticket details to staff."""
+        ticket = own_desk.get(ticket_id)
+        if ticket is None:
+            raise HTTPException(404, "Ticket not found.")
+        return ticket
+
+    def record_change(ticket_id: str, result: dict[str, Any]) -> dict[str, Any]:
+        """Audit successful changes without logging reply text or rejection reasons."""
+        if not result["ok"]:
+            return result
+        ticket = own_desk.get(ticket_id)
+        fields = {"customer_id": ticket["customer_id"], "ticket_id": ticket_id}
+        if "refund_id" in result:
+            log_event(
+                log_path, "refund_paid", **fields,
+                refund_id=result["refund_id"], amount=result["amount"],
+            )
+        log_event(log_path, "ticket_updated", **fields, status=ticket["status"])
+        return result
+
+    @tickets.post("/{ticket_id}/reply")
+    def ticket_reply(ticket_id: str, text: str = Body(embed=True)) -> dict[str, Any]:
+        """Save a reply and move the ticket to waiting_on_customer."""
+        if not text.strip():
+            return {"ok": False, "error": "Please give the reply text."}
+        with ticket_lock:
+            result = record_change(ticket_id, own_desk.reply(ticket_id, redact_credentials(text)))
+        if result["ok"]:
+            return {"ok": True, "ticket_id": ticket_id, "status": "waiting_on_customer"}
+        return result
+
+    @tickets.post("/{ticket_id}/status")
+    def ticket_status(ticket_id: str, status: str = Body(embed=True)) -> dict[str, Any]:
+        """Apply an allowed desk transition."""
+        with ticket_lock:
+            result = record_change(ticket_id, own_desk.set_status(ticket_id, status))
+        if result["ok"]:
+            return {"ok": True, "ticket_id": ticket_id, "status": status}
+        return result
+
+    @tickets.post("/{ticket_id}/approve-refund")
+    def ticket_approve(ticket_id: str) -> dict[str, Any]:
+        """Recheck the refund through the store before resolving the ticket."""
+        with ticket_lock:
+            result = approve_refund_ticket(own_desk, own_store, ticket_id)
+            return record_change(ticket_id, result)
+
+    @tickets.post("/{ticket_id}/reject-refund")
+    def ticket_reject(ticket_id: str, reason: str = Body(embed=True)) -> dict[str, Any]:
+        """Save the staff reason and resolve without payment."""
+        with ticket_lock:
+            result = reject_refund_ticket(own_desk, ticket_id, redact_credentials(reason))
+            return record_change(ticket_id, result)
+
+    app.include_router(tickets)
+
     @app.get("/api/health")
     def health() -> dict[str, str]:
         """Return the public backend health check (A8)."""
         return {"status": "ok"}
 
-    @app.post("/api/login")
+    @app.post("/api/login", response_class=JSONResponse)
     def login(body: LoginRequest) -> dict[str, str]:
         """Log in with customer ID and last 4 phone digits (A1, A2, G16)."""
         raw_id = body.customer_id

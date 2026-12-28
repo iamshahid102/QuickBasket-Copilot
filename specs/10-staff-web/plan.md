@@ -11,6 +11,9 @@ Extend Feature 7 in place. Reuse its strict TypeScript setup, styles, API client
 | File | New or changed | What it does |
 |---|---|---|
 | `web/app/page.tsx` | Changed | Shared login selector and existing customer flow |
+| `web/app/chat/page.tsx` | Changed | Check the customer role before mounting chat |
+| `web/components/LoginForm.tsx` | Changed | Share submission state with the role selector |
+| `web/components/ChatWindow.tsx` | Changed | Clear both roles on logout and ignore stale session responses |
 | `web/app/dashboard/page.tsx` | New | Auth guard and four-tab dashboard shell |
 | `web/app/globals.css` | Changed | Shared login, mobile customer view and laptop dashboard |
 | `web/components/StaffLogin.tsx` | New | Password form, error message and token storage |
@@ -33,16 +36,7 @@ sessionStorage:
   qb_staff_name  = "Support staff"
 ```
 
-A chat message in the browser:
-
-```
-{
-  role: "user" | "assistant",
-  text: string,
-  toolSteps: string[],
-  pendingApproval: StaffApproval | null
-}
-```
+Each chat turn holds the staff message, an optional backend result and an optional error. The result has `chat_id`, `reply`, `tool_steps` and `pending_approval`. The API returns steps and reply together. The UI lists steps in order above the reply and preserves earlier steps when resuming an approval.
 
 `StaffApproval`:
 
@@ -60,23 +54,26 @@ A chat message in the browser:
 The staff token is read from `sessionStorage` only by the dashboard and API client. It is never put in a URL, a message, a ticket reply or a log.
 
 ## 4. Functions
+The API client reads the token from the current tab. All staff operations except login and logout accept an AbortSignal as the final argument so that a panel can cancel its pending requests when unmounted.
+
 | Function | Input | Output | Rules |
 |---|---|---|---|
-| `staffLogin(password)` | staff password | token and name; stores the token | SW1 |
+| `staffLogin(password)` | staff password | stores the token and display name in this tab | SW1 |
 | `staffLogout()` | token | calls staff logout and clears local state | SW7 |
-| `sendStaffMessage(chatId, message)` | token, chat ID, message | staff chat response | SW2, SW3 |
-| `sendStaffDecision(chatId, decision, reason)` | token, chat ID, decision, reason | staff chat response | SW3 |
-| `getLogs(last)` | token and count | summary and readable lines | SW4 |
-| `triageMessage(text)` | token and text | triage result | SW5 |
-| `getStaffTickets()` | token | open ticket list | SW6 |
-| `getTicket(ticketId)` | token and ID | full ticket | SW6 |
-| `replyTicket(ticketId, text)` | token, ID, text | action result | SW6 |
-| `setTicketStatus(ticketId, status)` | token, ID, status | action result | SW6 |
-| `approveRefundTicket(ticketId)` | token and ID | refund result | SW6 |
-| `rejectRefundTicket(ticketId, reason)` | token, ID, reason | action result | SW6 |
+| `sendStaffMessage(chatId, message, signal)` | token, chat ID, message | staff chat response | SW2, SW3 |
+| `sendStaffDecision(chatId, decision, reason, signal)` | token, chat ID, decision, reason | staff chat response | SW3 |
+| `getLogs(last, signal)` | token and count | summary and readable lines | SW4 |
+| `triageMessage(text, signal)` | token and text | triage result | SW5 |
+| `validateStaffSession(signal)` | cancellation signal | verifies staff access via the ticket list | SW7 |
+| `getStaffTickets(signal)` | token | open ticket list | SW6 |
+| `getTicket(ticketId, signal)` | token and ID | full ticket | SW6 |
+| `replyTicket(ticketId, text, signal)` | token, ID, text | action result | SW6 |
+| `setTicketStatus(ticketId, status, signal)` | token, ID, status | action result | SW6 |
+| `approveRefundTicket(ticketId, signal)` | token and ID | refund result | SW6 |
+| `rejectRefundTicket(ticketId, reason, signal)` | token, ID, reason | action result | SW6 |
 
 The shared client sends login requests without a token. For protected calls, select only the matching token. On staff refresh, validate access via `GET /api/staff/tickets` before showing the dashboard. On logout call the active logout endpoint. On logout or protected 401 clear both sessions, reset views and discard stale responses.
-The API client prefixes the backend address from `NEXT_PUBLIC_API_BASE_URL` and adds `Authorization: Bearer <token>`. A 401 clears `qb_staff_token` and returns the user to `/`. Errors use the backend's `detail` text when present.
+The API client uses `NEXT_PUBLIC_API_BASE_URL` and adds `Authorization: Bearer <token>` to protected requests. A protected 401 clears both sessions and returns the user to `/`. Errors use the backend's `detail` text when present.
 
 ## 5. Screens
 - `/`: Customer and Staff selector. Show only the selected login form and clear fields on switch. Customer success continues the existing chat flow. Staff success opens `/dashboard`.

@@ -1,7 +1,7 @@
 # Spec: Staff backend on the shared server
 
 - Feature: 09 Staff backend (SB1 to SB10)
-- Status: Draft
+- Status: Done
 <!-- Draft = being written. Checked = you checked it against the brief. Done = merged. -->
 
 > A spec says WHAT and WHY. Do not write code, file names or libraries here.
@@ -131,3 +131,4 @@ The client is not available, so these are open points. Each row says what we ass
 ## 8. Change log
 - v1 (2026-12-26): first version (Draft). Staff backend routes on the shared FastAPI server, with a separate staff frontend. Awaiting review and approval.
 - v2 (2026-12-26, Draft): Shared login, one CORS origin and server-enforced RBAC. Supersedes the v1 frontend split.
+- v3 (2026-12-28, Done): Verified all 12 staff routes against the contract. The staff log endpoint hides raw exception details from earlier records. All 386 offline tests passed on the feature branch.

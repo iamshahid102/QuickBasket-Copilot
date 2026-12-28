@@ -2,13 +2,11 @@
 
 import { useCallback, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { ApiError, logout, sendChat } from "@/lib/api";
+import { ApiError, clearSession, logout, sendChat } from "@/lib/api";
 import type { UiMessage } from "@/lib/types";
 import MessageList from "./MessageList";
 import MyTickets from "./MyTickets";
 
-const TOKEN_KEY = "qb_token";
-const NAME_KEY = "qb_name";
 const NOTICE_KEY = "qb_login_notice";
 const SESSION_EXPIRED_MESSAGE =
   "Your session has expired. Please log in again.";
@@ -34,15 +32,15 @@ export default function ChatWindow({ token, customerName }: ChatWindowProps) {
   const sendingRef = useRef(false);
 
   const handleUnauthorized = useCallback(() => {
-    sessionStorage.removeItem(TOKEN_KEY);
-    sessionStorage.removeItem(NAME_KEY);
+    if (sessionStorage.getItem("qb_token") !== token) return;
+    clearSession();
     sessionStorage.setItem(NOTICE_KEY, SESSION_EXPIRED_MESSAGE);
     setMessages([]);
     setDraft("");
     setError("");
     setView("chat");
     router.replace("/");
-  }, [router]);
+  }, [router, token]);
 
   async function sendMessage(text: string) {
     const trimmed = text.trim();
@@ -61,6 +59,7 @@ export default function ChatWindow({ token, customerName }: ChatWindowProps) {
 
     try {
       const response = await sendChat(token, chatId, trimmed);
+      if (sessionStorage.getItem("qb_token") !== token) return;
       setMessages((current) => [
         ...current,
         {
@@ -124,8 +123,7 @@ export default function ChatWindow({ token, customerName }: ChatWindowProps) {
     } catch {
       // The local session is still cleared when the server call fails (W7).
     } finally {
-      sessionStorage.removeItem(TOKEN_KEY);
-      sessionStorage.removeItem(NAME_KEY);
+      clearSession();
       sessionStorage.removeItem(NOTICE_KEY);
       setMessages([]);
       setDraft("");

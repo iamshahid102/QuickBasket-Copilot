@@ -7,6 +7,16 @@ import type {
   LoginRequest,
   LoginResponse,
   LogoutResponse,
+  StaffChatResponse,
+  StaffDecisionRequest,
+  StaffLogs,
+  StaffTicket,
+  TicketActionResult,
+  TicketStatus,
+  TriageRequest,
+  TriageResult,
+  StaffLoginRequest,
+  StaffLoginResponse,
   TicketsResponse,
 } from "./types";
 
@@ -101,4 +111,133 @@ export async function getTickets(token: string): Promise<TicketsResponse> {
     method: "GET",
     headers: authHeaders(token),
   });
+}
+
+/** Storage selects a landing page only. FastAPI authorizes every request. */
+export function currentRole(): "staff" | "customer" | null {
+  const staff = sessionStorage.getItem("qb_staff_token");
+  const customer = sessionStorage.getItem("qb_token");
+  if (staff && customer) {
+    clearSession();
+    return null;
+  }
+  return staff ? "staff" : customer ? "customer" : null;
+}
+
+export function clearSession(): void {
+  for (const key of ["qb_token", "qb_name", "qb_staff_token", "qb_staff_name"]) {
+    sessionStorage.removeItem(key);
+  }
+}
+
+export async function staffLogin(password: string): Promise<void> {
+  const body: StaffLoginRequest = { password };
+  const result = await request<StaffLoginResponse>("/api/staff/login", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  clearSession();
+  sessionStorage.setItem("qb_staff_token", result.token);
+  sessionStorage.setItem("qb_staff_name", result.name);
+}
+
+async function staffRequest<T>(path: string, init: RequestInit): Promise<T> {
+  const token = sessionStorage.getItem("qb_staff_token");
+  if (!token || currentRole() !== "staff") throw new ApiError(401, "Please log in.");
+  return request<T>(path, { ...init, headers: authHeaders(token), cache: "no-store" });
+}
+
+export async function validateStaffSession(signal: AbortSignal): Promise<void> {
+  await getStaffTickets(signal);
+}
+
+export function sendStaffMessage(
+  chatId: string, message: string, signal: AbortSignal,
+): Promise<StaffChatResponse> {
+  const body: ChatRequest = { chat_id: chatId, message };
+  return staffRequest("/api/staff/chat", {
+    method: "POST",
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+export async function staffLogout(): Promise<void> {
+  const token = sessionStorage.getItem("qb_staff_token");
+  try {
+    if (token) {
+      await request<LogoutResponse>("/api/staff/logout", {
+        method: "POST",
+        headers: authHeaders(token),
+      });
+    }
+  } finally {
+    clearSession();
+  }
+}
+
+export function sendStaffDecision(
+  chatId: string,
+  decision: StaffDecisionRequest["decision"],
+  reason: string,
+  signal: AbortSignal,
+): Promise<StaffChatResponse> {
+  const body: StaffDecisionRequest = { chat_id: chatId, decision, reason };
+  return staffRequest("/api/staff/chat/approval", {
+    method: "POST",
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+export function getLogs(last: number, signal: AbortSignal): Promise<StaffLogs> {
+  return staffRequest(`/api/staff/logs?last=${last}`, { signal });
+}
+
+export function triageMessage(message: string, signal: AbortSignal): Promise<TriageResult> {
+  const body: TriageRequest = { message };
+  return staffRequest("/api/staff/triage", {
+    method: "POST",
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+const staffTicketsPath = "/api/staff/tickets";
+
+export function getStaffTickets(signal: AbortSignal): Promise<{ tickets: StaffTicket[] }> {
+  return staffRequest(staffTicketsPath, { signal });
+}
+
+function ticketPath(id: string): string {
+  return staffTicketsPath + "/" + encodeURIComponent(id);
+}
+
+export function getTicket(id: string, signal: AbortSignal): Promise<StaffTicket> {
+  return staffRequest(ticketPath(id), { signal });
+}
+
+function changeTicket(
+  id: string, action: string, signal: AbortSignal,
+  body?: { text: string } | { status: TicketStatus } | { reason: string },
+): Promise<TicketActionResult> {
+  return staffRequest(ticketPath(id) + "/" + action, {
+    method: "POST", body: JSON.stringify(body), signal,
+  });
+}
+
+export function replyTicket(id: string, text: string, signal: AbortSignal) {
+  return changeTicket(id, "reply", signal, { text });
+}
+
+export function setTicketStatus(id: string, status: TicketStatus, signal: AbortSignal) {
+  return changeTicket(id, "status", signal, { status });
+}
+
+export function approveRefundTicket(id: string, signal: AbortSignal) {
+  return changeTicket(id, "approve-refund", signal);
+}
+
+export function rejectRefundTicket(id: string, reason: string, signal: AbortSignal) {
+  return changeTicket(id, "reject-refund", signal, { reason });
 }
