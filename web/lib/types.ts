@@ -109,3 +109,26 @@ export type TriageResult = {
   summary: string;
   needs_human: boolean;
 };
+
+export type TicketStatus = "open" | "in_progress" | "waiting_on_customer" | "resolved" | "closed";
+
+export type StaffTicket = TicketSummary & {
+  customer_id: string;
+  category: string;
+  priority: TriageResult["priority"];
+  status: TicketStatus;
+  reason: string;
+  chat_summary: string;
+  internal_note: string;
+  created_at: string;
+  updated_at: string;
+  sku: string | null;
+  amount: number | null;
+  refund_reason: string | null;
+};
+
+export type TicketActionResult =
+  | { ok: false; error: string }
+  | { ok: true; ticket_id: string; status: TicketStatus }
+  | { ok: true; refund_id: string; amount: number }
+  | { ok: true };

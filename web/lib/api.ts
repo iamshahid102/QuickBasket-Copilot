@@ -10,6 +10,9 @@ import type {
   StaffChatResponse,
   StaffDecisionRequest,
   StaffLogs,
+  StaffTicket,
+  TicketActionResult,
+  TicketStatus,
   TriageRequest,
   TriageResult,
   StaffLoginRequest,
@@ -145,7 +148,7 @@ async function staffRequest<T>(path: string, init: RequestInit): Promise<T> {
 }
 
 export async function validateStaffSession(signal: AbortSignal): Promise<void> {
-  await staffRequest("/api/staff/tickets", { signal });
+  await getStaffTickets(signal);
 }
 
 export function sendStaffMessage(
@@ -198,4 +201,43 @@ export function triageMessage(message: string, signal: AbortSignal): Promise<Tri
     body: JSON.stringify(body),
     signal,
   });
+}
+
+const staffTicketsPath = "/api/staff/tickets";
+
+export function getStaffTickets(signal: AbortSignal): Promise<{ tickets: StaffTicket[] }> {
+  return staffRequest(staffTicketsPath, { signal });
+}
+
+function ticketPath(id: string): string {
+  return staffTicketsPath + "/" + encodeURIComponent(id);
+}
+
+export function getTicket(id: string, signal: AbortSignal): Promise<StaffTicket> {
+  return staffRequest(ticketPath(id), { signal });
+}
+
+function changeTicket(
+  id: string, action: string, signal: AbortSignal,
+  body?: { text: string } | { status: TicketStatus } | { reason: string },
+): Promise<TicketActionResult> {
+  return staffRequest(ticketPath(id) + "/" + action, {
+    method: "POST", body: JSON.stringify(body), signal,
+  });
+}
+
+export function replyTicket(id: string, text: string, signal: AbortSignal) {
+  return changeTicket(id, "reply", signal, { text });
+}
+
+export function setTicketStatus(id: string, status: TicketStatus, signal: AbortSignal) {
+  return changeTicket(id, "status", signal, { status });
+}
+
+export function approveRefundTicket(id: string, signal: AbortSignal) {
+  return changeTicket(id, "approve-refund", signal);
+}
+
+export function rejectRefundTicket(id: string, reason: string, signal: AbortSignal) {
+  return changeTicket(id, "reject-refund", signal, { reason });
 }

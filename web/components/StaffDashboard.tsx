@@ -3,6 +3,7 @@
 import { useState } from "react";
 import LogsPanel from "./LogsPanel";
 import TriagePanel from "./TriagePanel";
+import TicketsPanel from "./TicketsPanel";
 import StaffChat from "./StaffChat";
 
 const tabs = ["Chat", "Logs", "Triage", "Tickets"] as const;
@@ -26,7 +27,7 @@ export default function StaffDashboard({ onLogout, onExpired }: Props) {
           </div>
           <nav aria-label="Staff tools">
             {tabs.map((name) => (
-              <button key={name} disabled={name === "Tickets"}
+              <button key={name}
                 aria-current={tab === name ? "page" : undefined}
                 onClick={() => setTab(name)}>
                 {name}
@@ -41,6 +42,7 @@ export default function StaffDashboard({ onLogout, onExpired }: Props) {
       </header>
       <StaffChat visible={tab === "Chat"} onExpired={onExpired} />
       {tab === "Logs" && <LogsPanel onExpired={onExpired} />}
+      {tab === "Tickets" && <TicketsPanel onExpired={onExpired} />}
       <TriagePanel visible={tab === "Triage"} onExpired={onExpired} />
     </main>
   );

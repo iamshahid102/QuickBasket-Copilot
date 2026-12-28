@@ -8,7 +8,7 @@
 - [x] 2 (SW2, SW7): Guard direct navigation, validate restored sessions, discard stale replies and clear both roles on logout or expiry. Add the dashboard shell, Chat tab, tool-step list, working note, Send disabled state, New chat, logout and 401 redirect. | Files: `web/app/dashboard/page.tsx`, `web/components/StaffDashboard.tsx`, `web/components/StaffChat.tsx`, `web/lib/api.ts` | Done when: a fake or real staff chat shows tool steps and a reply; New chat clears the chat; logout returns to login.
 - [x] 3 (SW3): Add the refund approval card with order, item, reason, amount, Approve, Reject and the reject reason box. | Files: `web/components/ApprovalCard.tsx`, `web/components/StaffChat.tsx` | Done when: a refund request shows details; approve sends `approve`; reject sends the reason or `No reason given`; buttons disable while in flight.
 - [x] 4 (SW4, SW5): Add the Logs tab and the Triage tab. | Files: `web/components/LogsPanel.tsx`, `web/components/TriagePanel.tsx`, `web/lib/api.ts` | Done when: summary counts and 20 lines load; Refresh works; triage shows all 6 fields; empty message is not sent.
-- [ ] 5 (SW6): Add the Tickets tab with open list, details, reply, status, approve refund and reject refund. | Files: `web/components/TicketsPanel.tsx`, `web/lib/api.ts`, `web/lib/types.ts` | Done when: urgent ticket is first; each action shows success or the backend error; the list refreshes after an action.
+- [x] 5 (SW6): Add the Tickets tab with open list, details, reply, status, approve refund and reject refund. | Files: `web/components/TicketsPanel.tsx`, `web/lib/api.ts`, `web/lib/types.ts` | Done when: urgent ticket is first; each action shows success or the backend error; the list refreshes after an action.
 - [ ] 6 (SW7, SW8): Finish the layout, empty and error states, `web/.env.example`, and run the hand checklist below. | Files: `web/app/globals.css`, all staff components, `specs/10-staff-web/tasks.md` | Done when: every checklist item passes, the secret scan is clean, and `npx tsc --noEmit` passes.
 - [ ] Last: Run `cd web && npm run build`, check the spec, plan, tasks and code agree, and set Status Done with a change-log date. | Files: `specs/10-staff-web/spec.md` | Done when: the build passes, the build secret scan is clean, the checklist is ticked and the spec is Done.
 
@@ -20,6 +20,8 @@ SW2 and SW7 checked on 2026-12-28 in Chrome at 1280 x 800 using isolated FastAPI
 SW3 verified on 2026-12-28 with Chrome, isolated FastAPI, an in-memory store and scripted model replies. Checked the pending state with a delayed request, consecutive refunds and a 409 from a chat without a pending refund.
 
 SW4 and SW5 verified on 2026-12-28 with Chrome and isolated FastAPI. Used temporary log records and scripted triage replies to check empty and populated logs, refresh, phone masking, six result fields, missing order ID, blank submission, duplicate clicks, 503 and expired access.
+
+SW6 verified on 2026-12-28 in Chrome with isolated FastAPI, an in-memory ticket desk and test orders. Checked urgent ordering, details, ID lookup, reply, duplicate clicks, valid and rejected transitions, approval, duplicate refund refusal, required rejection reason and list refresh.
 
 Run the backend at `http://localhost:8000` with `STAFF_PASSWORD` set, then `cd web && npm run dev` and open `http://localhost:3000`.
 
@@ -37,10 +39,10 @@ Run the backend at `http://localhost:8000` with `STAFF_PASSWORD` set, then `cd w
 - [x] Logs: 8 summary counts and the last 20 readable lines are visible; Refresh updates them. (SW4-a to SW4-d)
 - [x] Logs: a phone number in a line is masked. (SW4-e)
 - [x] Triage: a message shows category, priority, language, order ID, summary and needs-human; empty does not send. (SW5-a to SW5-c)
-- [ ] Tickets: open tickets show urgent first; a ticket opens with all details. (SW6-a, SW6-b)
-- [ ] Tickets: reply saves and changes the status to `waiting_on_customer`; a valid status change is saved; an invalid one shows an error. (SW6-c, SW6-d)
-- [ ] Tickets: approve refund pays and shows the refund number and amount; a failed approval pays nothing and shows the error. (SW6-e)
-- [ ] Tickets: reject refund needs a reason and resolves the ticket. (SW6-f)
+- [x] Tickets: open tickets show urgent first; a ticket opens with all details. (SW6-a, SW6-b)
+- [x] Tickets: reply saves and changes the status to `waiting_on_customer`; a valid status change is saved; an invalid one shows an error. (SW6-c, SW6-d)
+- [x] Tickets: approve refund pays and shows the refund number and amount; a failed approval pays nothing and shows the error. (SW6-e)
+- [x] Tickets: reject refund needs a reason and resolves the ticket. (SW6-f)
 - [x] Session: New chat clears the conversation; Log out removes the token and returns to login; a 401 returns to login. (SW7-a to SW7-c)
 - [x] Access: verify direct dashboard navigation, refresh, forged role, conflicting tokens, logout, Back and delayed replies after switching roles. No private state crosses sessions. (SW7-d to SW7-f)
 - [ ] Regression: repeat the Feature 7 checklist on the shared build. Use two tabs on port 3000 with different roles and verify token isolation. (SW8-f)
