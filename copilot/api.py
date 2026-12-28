@@ -19,7 +19,7 @@ from copilot.customer_agent import (
     load_customers,
 )
 from copilot.knowledge import HelpSearch
-from copilot.logs import log_event
+from copilot.logs import last_log_lines, log_event, summarize_logs
 from copilot.safety import mask_pii
 from copilot.staff_chat import (
     NoPendingRefund,
@@ -242,6 +242,18 @@ def create_app(
         except NoPendingRefund:
             raise HTTPException(409, "No refund waiting for approval.") from None
         return {"chat_id": body.chat_id, **result}
+
+    @app.get("/api/staff/logs", dependencies=[Depends(require_staff)])
+    def staff_logs(last: str = "20") -> dict[str, Any]:
+        """Return full log counts and a bounded list of readable records."""
+        digits = last.lstrip("0")
+        count = int(digits) if digits.isdecimal() and len(digits) <= 3 else 0
+        if not 1 <= count <= 200:
+            raise HTTPException(400, "last must be an integer from 1 to 200.")
+        return {
+            "summary": summarize_logs(log_path),
+            "lines": last_log_lines(log_path, count),
+        }
 
     @app.get("/api/health")
     def health() -> dict[str, str]:

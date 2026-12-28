@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 import time
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -71,6 +73,54 @@ def log_event(path: str | Path, event: str, level: str = "INFO", **fields: Any) 
     with log_path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(line, ensure_ascii=False) + "\n")
     return line
+
+
+def format_log_line(line: dict[str, Any]) -> str:
+    """Turn one log record into one short readable line (L8)."""
+    time_text = str(line.get("time", ""))
+    if len(time_text) >= 19 and "T" in time_text:
+        time_text = time_text[11:19]
+    event = str(line.get("event", "?"))
+    level = str(line.get("level", "?"))
+    parts = [time_text, level, event]
+
+    if event in {"message_in", "message_out"}:
+        parts.append(str(line.get("text", "")))
+    elif event == "tool_call":
+        status = "failed" if line.get("ok") is False else "ok"
+        parts.append(f"{line.get('tool', '')} {status} {line.get('ms', 0)}ms")
+        if line.get("args") is not None:
+            parts.append("args=" + json.dumps(line["args"], ensure_ascii=False))
+    elif event == "approval":
+        parts.append(f"{line.get('tool', '')} {line.get('decision', '')} {line.get('reason', '')}")
+    elif event == "guardrail_blocked":
+        parts.append(f"{line.get('rule', '')} {line.get('text', '')}")
+    elif event == "chat_flagged":
+        parts.append(f"ticket={line.get('ticket_id', '')}")
+    elif event == "error":
+        parts.append(f"{line.get('where', '')} {line.get('error', '')}")
+
+    text = " ".join(part for part in parts if part != "")
+    # Both session types use token_urlsafe(32), producing 43 URL-safe characters.
+    text = re.sub(r"(?<![\w-])[A-Za-z0-9_-]{43}(?![\w-])", "[TOKEN]", text)
+    return _clean_text(text).replace("\n", " ").replace("\r", " ")
+
+
+def last_log_lines(path: str | Path, count: int) -> list[str]:
+    """Keep the last valid records in file order, skipping incomplete writes."""
+    source = Path(path)
+    if count <= 0 or not source.is_file():
+        return []
+    recent: deque[dict] = deque(maxlen=count)
+    with source.open(encoding="utf-8") as handle:
+        for raw in handle:
+            try:
+                record = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(record, dict):
+                recent.append(record)
+    return [format_log_line(record) for record in recent]
 
 
 def summarize_logs(path: str | Path) -> dict:

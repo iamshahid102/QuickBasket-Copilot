@@ -215,3 +215,46 @@ def test_SB5_sequential_approvals_and_limit(tmp_path: Path) -> None:
     assert final["pending_approval"] is None and final["reply"]
     assert len(store.list_refunds()) == 1
     assert len([row for row in events(path) if row["event"] == "approval"]) == 2
+
+
+def test_SB6_staff_logs_summary_lines_and_limits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read only safe, recent lines while counting the whole file."""
+    path = tmp_path / "events.jsonl"
+    client, _, _ = staff_chat(path, [])
+    url = "/api/staff/logs"
+    path.unlink()  # Remove the login event to simulate a missing log.
+    empty = {
+        "messages_in": 0, "messages_out": 0, "tool_calls": 0, "tool_errors": 0,
+        "blocked": 0, "refunds_approved": 0, "refunds_rejected": 0, "errors": 0,
+    }
+    assert client.get(url).json() == {"summary": empty, "lines": []}
+    for invalid in ("0", "201", "abc", "", "-1", "1.5"):
+        response = client.get(url, params={"last": invalid})
+        assert response.status_code == 400
+        assert "1" in response.json()["detail"] and "200" in response.json()["detail"]
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "dummy-log-key")
+    token = client.headers["Authorization"].split()[1]
+    records = [{"event": "message_in", "text": f"line {i}"} for i in range(21)]
+    records.extend([
+        {"event": "tool_call", "tool": "get_order", "ok": False, "ms": 7},
+        {"event": "message_out", "text": f"Call 03001234567 dummy-log-key {token}"},
+    ])
+    with path.open("w", encoding="utf-8") as handle:
+        for record in records:
+            record.update(time="2026-12-21T12:34:56", level="INFO")
+            handle.write(json.dumps(record) + "\n")
+        handle.write('{"text":"incomplete')
+    response = client.get(url, params={"last": 2})
+    assert response.status_code == 200
+    assert response.json()["summary"] == {
+        **empty, "messages_in": 21, "messages_out": 1, "tool_calls": 1, "tool_errors": 1,
+    }
+    tool, message = response.json()["lines"]
+    assert tool == "12:34:56 INFO tool_call get_order failed 7ms"
+    assert message.startswith("12:34:56 INFO message_out Call [PHONE]")
+    assert all(value not in response.text for value in ("03001234567", "dummy-log-key", token))
+    assert len(client.get(url).json()["lines"]) == 20
+    assert len(client.get(url, params={"last": 200}).json()["lines"]) == 23

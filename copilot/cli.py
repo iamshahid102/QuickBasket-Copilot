@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import json
 import sys
 import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from copilot.logs import FALLBACK_REPLY, log_event, summarize_logs
+from copilot.logs import FALLBACK_REPLY, last_log_lines, log_event, summarize_logs
 
 
 def _message_text(message: Any) -> str:
@@ -174,34 +173,6 @@ def _log_path() -> Path:
     return Path("logs/copilot.jsonl")
 
 
-def _format_log_line(line: dict[str, Any]) -> str:
-    """Turn one log record into one short readable line (L8)."""
-    time_text = str(line.get("time", ""))
-    if len(time_text) >= 19 and "T" in time_text:
-        time_text = time_text[11:19]
-    event = str(line.get("event", "?"))
-    level = str(line.get("level", "?"))
-    parts = [time_text, level, event]
-
-    if event in {"message_in", "message_out"}:
-        parts.append(str(line.get("text", "")))
-    elif event == "tool_call":
-        status = "failed" if line.get("ok") is False else "ok"
-        parts.append(f"{line.get('tool', '')} {status} {line.get('ms', 0)}ms")
-        if line.get("args") is not None:
-            parts.append("args=" + json.dumps(line["args"], ensure_ascii=False))
-    elif event == "approval":
-        parts.append(f"{line.get('tool', '')} {line.get('decision', '')} {line.get('reason', '')}")
-    elif event == "guardrail_blocked":
-        parts.append(f"{line.get('rule', '')} {line.get('text', '')}")
-    elif event == "chat_flagged":
-        parts.append(f"ticket={line.get('ticket_id', '')}")
-    elif event == "error":
-        parts.append(f"{line.get('where', '')} {line.get('error', '')}")
-
-    return " ".join(part for part in parts if part != "").replace("\n", " ")
-
-
 def _show_summary(path: Path) -> int:
     """Print the eight summary numbers, or a friendly message (L7, L8)."""
     if not path.is_file():
@@ -218,17 +189,8 @@ def _show_last(path: Path, count: int) -> int:
     if not path.is_file():
         print("No log yet.")
         return 0
-    raw_lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    for raw in raw_lines[-max(0, count):]:
-        try:
-            line = json.loads(raw)
-        except json.JSONDecodeError:
-            print(raw)
-            continue
-        if isinstance(line, dict):
-            print(_format_log_line(line))
-        else:
-            print(raw)
+    for line in last_log_lines(path, count):
+        print(line)
     return 0
 
 
