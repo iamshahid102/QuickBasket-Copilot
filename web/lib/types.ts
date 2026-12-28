@@ -84,3 +84,28 @@ export type StaffDecisionRequest = {
   decision: "approve" | "reject";
   reason: string;
 };
+
+export type StaffLogs = {
+  summary: {
+    messages_in: number;
+    messages_out: number;
+    tool_calls: number;
+    tool_errors: number;
+    blocked: number;
+    refunds_approved: number;
+    refunds_rejected: number;
+    errors: number;
+  };
+  lines: string[];
+};
+
+export type TriageRequest = { message: string };
+
+export type TriageResult = {
+  category: string;
+  priority: "low" | "normal" | "high" | "urgent";
+  language: string;
+  order_id: string | null;
+  summary: string;
+  needs_human: boolean;
+};

@@ -9,6 +9,9 @@ import type {
   LogoutResponse,
   StaffChatResponse,
   StaffDecisionRequest,
+  StaffLogs,
+  TriageRequest,
+  TriageResult,
   StaffLoginRequest,
   StaffLoginResponse,
   TicketsResponse,
@@ -178,6 +181,19 @@ export function sendStaffDecision(
 ): Promise<StaffChatResponse> {
   const body: StaffDecisionRequest = { chat_id: chatId, decision, reason };
   return staffRequest("/api/staff/chat/approval", {
+    method: "POST",
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+export function getLogs(last: number, signal: AbortSignal): Promise<StaffLogs> {
+  return staffRequest(`/api/staff/logs?last=${last}`, { signal });
+}
+
+export function triageMessage(message: string, signal: AbortSignal): Promise<TriageResult> {
+  const body: TriageRequest = { message };
+  return staffRequest("/api/staff/triage", {
     method: "POST",
     body: JSON.stringify(body),
     signal,

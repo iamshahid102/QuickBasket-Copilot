@@ -711,3 +711,78 @@ a {
 .refund-card form .primary-button { background: var(--danger); }
 .refund-card .field { margin-bottom: 14px; }
 .refund-card .typing-note { margin-top: 10px; }
+
+.staff-workspace > [hidden] { display: none; }
+.staff-bar nav button:hover:not(:disabled) { color: var(--brand-dark); background: var(--brand-soft); }
+
+.staff-panel {
+  width: min(1060px, 94%);
+  margin: clamp(12px, 4vh, 36px) auto;
+  padding: 24px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  overflow-y: auto;
+  box-shadow: 0 12px 36px #1534220a;
+}
+
+.staff-panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 20px;
+}
+
+.staff-panel h1 { margin: 0; font-size: 1.3rem; }
+.staff-panel h2 { margin: 0 0 12px; font-size: 1.05rem; }
+.staff-panel dt, .triage-layout small, .triage-results p { color: var(--muted); }
+.staff-panel dt { font-size: 0.875rem; }
+.staff-panel dd { margin: 4px 0 0; font-weight: 600; overflow-wrap: anywhere; }
+
+.log-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 24px;
+}
+
+.log-stats div, .triage-results {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  padding: 14px 18px;
+}
+
+.log-stats dd { color: var(--brand-dark); font-size: 1.45rem; font-variant-numeric: tabular-nums; }
+.log-lines { list-style: none; margin: 0; padding: 0; }
+.log-lines li {
+  padding: 10px 4px;
+  border-top: 1px solid var(--border);
+  font: 0.875rem/1.5 ui-monospace, Consolas, monospace;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.triage-layout, .triage-results dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+}
+
+.triage-layout textarea {
+  width: 100%;
+  padding: 14px;
+  resize: vertical;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text);
+}
+
+.triage-layout button { margin-top: 10px; }
+.triage-results dl { gap: 16px; }
+.triage-results dl > div:last-child { grid-column: 1 / -1; }
+@media (max-width: 720px) {
+  .staff-panel { padding: 16px; }
+  .log-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .triage-layout { grid-template-columns: minmax(0, 1fr); }
+}

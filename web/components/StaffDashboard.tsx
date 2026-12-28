@@ -1,10 +1,17 @@
 "use client";
 
+import { useState } from "react";
+import LogsPanel from "./LogsPanel";
+import TriagePanel from "./TriagePanel";
 import StaffChat from "./StaffChat";
+
+const tabs = ["Chat", "Logs", "Triage", "Tickets"] as const;
+type Tab = typeof tabs[number];
 
 type Props = { onLogout: () => void; onExpired: () => void };
 
 export default function StaffDashboard({ onLogout, onExpired }: Props) {
+  const [tab, setTab] = useState<Tab>("Chat");
   return (
     <main className="staff-workspace">
       <header className="staff-header">
@@ -18,9 +25,12 @@ export default function StaffDashboard({ onLogout, onExpired }: Props) {
             QuickBasket
           </div>
           <nav aria-label="Staff tools">
-            <button aria-current="page">Chat</button>
-            {["Logs", "Triage", "Tickets"].map((name) => (
-              <button key={name} disabled>{name}</button>
+            {tabs.map((name) => (
+              <button key={name} disabled={name === "Tickets"}
+                aria-current={tab === name ? "page" : undefined}
+                onClick={() => setTab(name)}>
+                {name}
+              </button>
             ))}
           </nav>
           <div className="staff-account">
@@ -29,7 +39,9 @@ export default function StaffDashboard({ onLogout, onExpired }: Props) {
           </div>
         </div>
       </header>
-      <StaffChat onExpired={onExpired} />
+      <StaffChat visible={tab === "Chat"} onExpired={onExpired} />
+      {tab === "Logs" && <LogsPanel onExpired={onExpired} />}
+      <TriagePanel visible={tab === "Triage"} onExpired={onExpired} />
     </main>
   );
 }

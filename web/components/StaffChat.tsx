@@ -8,11 +8,11 @@ import type { StaffChatResponse, StaffDecisionRequest } from "@/lib/types";
 type Props = { onExpired: () => void };
 type Turn = { message: string; result?: StaffChatResponse; error?: string };
 
-export default function StaffChat({ onExpired }: Props) {
+export default function StaffChat({ onExpired, visible }: Props & { visible: boolean }) {
   const [chatId, setChatId] = useState(() => crypto.randomUUID());
 
   return (
-    <section className="staff-chat" aria-labelledby="copilot-title">
+    <section hidden={!visible} className="staff-chat" aria-labelledby="copilot-title">
       <header>
         <h1 id="copilot-title">Support copilot</h1>
         <button className="secondary-button" onClick={() => setChatId(crypto.randomUUID())}>
