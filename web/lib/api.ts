@@ -7,6 +7,7 @@ import type {
   LoginRequest,
   LoginResponse,
   LogoutResponse,
+  StaffChatResponse,
   StaffLoginRequest,
   StaffLoginResponse,
   TicketsResponse,
@@ -133,12 +134,23 @@ export async function staffLogin(password: string): Promise<void> {
   sessionStorage.setItem("qb_staff_name", result.name);
 }
 
-export async function validateStaffSession(signal: AbortSignal): Promise<void> {
+async function staffRequest<T>(path: string, init: RequestInit): Promise<T> {
   const token = sessionStorage.getItem("qb_staff_token");
-  if (!token) throw new ApiError(401, "Please log in.");
-  await request<unknown>("/api/staff/tickets", {
-    headers: authHeaders(token),
-    cache: "no-store",
+  if (!token || currentRole() !== "staff") throw new ApiError(401, "Please log in.");
+  return request<T>(path, { ...init, headers: authHeaders(token), cache: "no-store" });
+}
+
+export async function validateStaffSession(signal: AbortSignal): Promise<void> {
+  await staffRequest("/api/staff/tickets", { signal });
+}
+
+export function sendStaffMessage(
+  chatId: string, message: string, signal: AbortSignal,
+): Promise<StaffChatResponse> {
+  const body: ChatRequest = { chat_id: chatId, message };
+  return staffRequest("/api/staff/chat", {
+    method: "POST",
+    body: JSON.stringify(body),
     signal,
   });
 }

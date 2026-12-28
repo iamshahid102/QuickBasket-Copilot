@@ -62,3 +62,19 @@ export type LoginFormProps = {
 
 export type StaffLoginRequest = { password: string };
 export type StaffLoginResponse = { token: string; name: "Support staff" };
+
+export type StaffApproval = {
+  tool: "issue_refund";
+  order_id: string;
+  sku: string;
+  reason: string;
+  amount: number;
+  description: string;
+};
+
+export type StaffChatResponse = {
+  chat_id: string;
+  reply: string;
+  tool_steps: string[];
+  pending_approval: StaffApproval | null;
+};

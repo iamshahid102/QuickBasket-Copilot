@@ -5,7 +5,7 @@
 > Each task takes 30 minutes or less. There is no browser test framework: use the hand checklist, `tsc`, `npm run build` and the secret scan. Tick [x] only when the check passes.
 
 - [x] 1 (SW1): Extend `web/app/page.tsx` with Customer and Staff modes. Add `web/components/StaffLogin.tsx` and extend `web/lib/api.ts` and `web/lib/types.ts`. | Done when: switching clears fields, each form calls only its login route, errors stay visible, staff success stores `qb_staff_token` and customer login still works.
-- [ ] 2 (SW2, SW7): Guard direct navigation, validate restored sessions, discard stale replies and clear both roles on logout or expiry. Add the dashboard shell, Chat tab, tool-step list, working note, Send disabled state, New chat, logout and 401 redirect. | Files: `web/app/dashboard/page.tsx`, `web/components/StaffDashboard.tsx`, `web/components/StaffChat.tsx`, `web/lib/api.ts` | Done when: a fake or real staff chat shows tool steps and a reply; New chat clears the chat; logout returns to login.
+- [x] 2 (SW2, SW7): Guard direct navigation, validate restored sessions, discard stale replies and clear both roles on logout or expiry. Add the dashboard shell, Chat tab, tool-step list, working note, Send disabled state, New chat, logout and 401 redirect. | Files: `web/app/dashboard/page.tsx`, `web/components/StaffDashboard.tsx`, `web/components/StaffChat.tsx`, `web/lib/api.ts` | Done when: a fake or real staff chat shows tool steps and a reply; New chat clears the chat; logout returns to login.
 - [ ] 3 (SW3): Add the refund approval card with order, item, reason, amount, Approve, Reject and the reject reason box. | Files: `web/components/ApprovalCard.tsx`, `web/components/StaffChat.tsx` | Done when: a refund request shows details; approve sends `approve`; reject sends the reason or `No reason given`; buttons disable while in flight.
 - [ ] 4 (SW4, SW5): Add the Logs tab and the Triage tab. | Files: `web/components/LogsPanel.tsx`, `web/components/TriagePanel.tsx`, `web/lib/api.ts` | Done when: summary counts and 20 lines load; Refresh works; triage shows all 6 fields; empty message is not sent.
 - [ ] 5 (SW6): Add the Tickets tab with open list, details, reply, status, approve refund and reject refund. | Files: `web/components/TicketsPanel.tsx`, `web/lib/api.ts`, `web/lib/types.ts` | Done when: urgent ticket is first; each action shows success or the backend error; the list refreshes after an action.
@@ -15,15 +15,17 @@
 ## Hand checklist
 
 SW1 verified on 2026-12-28 in headless Chrome at 375px. The production build used an isolated FastAPI test app for both logins, wrong password, refresh and logout. The browser used a simulated 503 for the missing setting, covered separately by the backend test. The initial dashboard landing page establishes the session before Task 2 adds chat.
+SW2 and SW7 checked on 2026-12-28 in Chrome at 1280 x 800 using isolated FastAPI and a scripted model. Verified ordered tool steps before the reply, duplicate send prevention, network recovery, New chat and session isolation. Delay, offline and expired-session cases used simulated responses. The API returns tool steps together with the final response.
+
 Run the backend at `http://localhost:8000` with `STAFF_PASSWORD` set, then `cd web && npm run dev` and open `http://localhost:3000`.
 
 - [x] Login: Customer is selected initially. Switch to Staff and back. Only the active fields appear, stale credentials disappear and only the matching endpoint receives them. (SW1-a)
 - [x] Login: correct password opens the dashboard and shows `Support staff`; the token is in `sessionStorage`, not the URL. (SW1-b, SW1-e)
 - [x] Login: wrong password shows `Wrong staff password.` and does not open the dashboard. (SW1-c)
 - [x] Login: missing backend password setting shows the not-configured message. (SW1-d)
-- [ ] Chat: send a message; the message appears, Send is disabled and a working note is visible. (SW2-b)
-- [ ] Chat: a tool call such as `get_order` appears in the tool-step list before the reply. (SW2-c)
-- [ ] Chat: the reply appears; Send is enabled; an empty message does not send. (SW2-d, SW2-e)
+- [x] Chat: send a message; the message appears, Send is disabled and a working note is visible. (SW2-b)
+- [x] Chat: a tool call such as `get_order` appears in the tool-step list before the reply. (SW2-c)
+- [x] Chat: the reply appears; Send is enabled; an empty message does not send. (SW2-d, SW2-e)
 - [ ] Chat: a refund request shows order, item, reason and amount with Approve and Reject. (SW3-a)
 - [ ] Approval: Approve shows the final reply and removes the card. (SW3-b)
 - [ ] Approval: Reject asks for a reason; empty becomes `No reason given`; buttons disable while in flight. (SW3-c, SW3-d)
@@ -35,8 +37,8 @@ Run the backend at `http://localhost:8000` with `STAFF_PASSWORD` set, then `cd w
 - [ ] Tickets: reply saves and changes the status to `waiting_on_customer`; a valid status change is saved; an invalid one shows an error. (SW6-c, SW6-d)
 - [ ] Tickets: approve refund pays and shows the refund number and amount; a failed approval pays nothing and shows the error. (SW6-e)
 - [ ] Tickets: reject refund needs a reason and resolves the ticket. (SW6-f)
-- [ ] Session: New chat clears the conversation; Log out removes the token and returns to login; a 401 returns to login. (SW7-a to SW7-c)
-- [ ] Access: verify direct dashboard navigation, refresh, forged role, conflicting tokens, logout, Back and delayed replies after switching roles. No private state crosses sessions. (SW7-d to SW7-f)
+- [x] Session: New chat clears the conversation; Log out removes the token and returns to login; a 401 returns to login. (SW7-a to SW7-c)
+- [x] Access: verify direct dashboard navigation, refresh, forged role, conflicting tokens, logout, Back and delayed replies after switching roles. No private state crosses sessions. (SW7-d to SW7-f)
 - [ ] Regression: repeat the Feature 7 checklist on the shared build. Use two tabs on port 3000 with different roles and verify token isolation. (SW8-f)
 - [ ] Layout: Chat, Logs, Triage and Tickets work at about 1280 × 800 with no horizontal scrolling. (SW8-c)
 - [ ] Secrets: `web/` has no secret names or values; only `NEXT_PUBLIC_API_BASE_URL` is public. (SW8-a)
