@@ -21,6 +21,12 @@ from copilot.customer_agent import (
 from copilot.knowledge import HelpSearch
 from copilot.logs import log_event
 from copilot.safety import mask_pii
+from copilot.staff_chat import (
+    NoPendingRefund,
+    StaffChat,
+    resume_staff_message,
+    run_staff_message,
+)
 from copilot.store import Store
 from copilot.tickets import REASONS, detect_handover
 
@@ -50,6 +56,14 @@ class StaffLoginRequest(BaseModel):
     """Handle invalid password types with the same generic login failure."""
 
     password: Any = None
+
+
+class ApprovalRequest(BaseModel):
+    """Staff decision for the pending refund in one chat."""
+
+    chat_id: str
+    decision: str
+    reason: str = ""
 
 
 class ChatRequest(BaseModel):
@@ -154,6 +168,7 @@ def create_app(
         log_path=log_path,
     )
 
+    staff_agent = StaffChat(own_model, own_store, log_path)
     app = FastAPI(title="QuickBasket Support Copilot")
     app.add_middleware(
         CORSMiddleware,
@@ -208,6 +223,25 @@ def create_app(
         """Revoke this staff session without changing customer sessions."""
         staff_sessions.discard(token)
         return {"ok": True}
+
+    @app.post("/api/staff/chat", dependencies=[Depends(require_staff)])
+    def staff_chat(body: ChatRequest) -> dict[str, Any]:
+        """Run one protected Phase 1 chat turn."""
+        result = run_staff_message(staff_agent, body.chat_id, body.message, log_path)
+        return {"chat_id": body.chat_id, **result}
+
+    @app.post("/api/staff/chat/approval", dependencies=[Depends(require_staff)])
+    def staff_approval(body: ApprovalRequest) -> dict[str, Any]:
+        """Apply a decision only to the selected waiting chat."""
+        if body.decision not in {"approve", "reject"}:
+            raise HTTPException(400, "Decision must be approve or reject.")
+        try:
+            result = resume_staff_message(
+                staff_agent, body.chat_id, body.decision, body.reason, log_path
+            )
+        except NoPendingRefund:
+            raise HTTPException(409, "No refund waiting for approval.") from None
+        return {"chat_id": body.chat_id, **result}
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
