@@ -8,6 +8,7 @@ import { ApiError, clearSession, currentRole, staffLogout, validateStaffSession 
 export default function DashboardPage() {
   const router = useRouter();
   const [ready, setReady] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [error, setError] = useState("");
 
   const expire = useCallback(() => {
@@ -47,11 +48,11 @@ export default function DashboardPage() {
       if (caught instanceof ApiError && caught.status === 401) {
         expire();
       } else {
-        setError("Could not verify your session. Refresh to try again.");
+        setError("Could not verify your session. Check your connection and try again.");
       }
     });
     return () => controller.abort();
-  }, [expire, router]);
+  }, [expire, router, retry]);
 
   async function signOut() {
     setReady(false);
@@ -72,7 +73,13 @@ export default function DashboardPage() {
         <p className="login-brand">QuickBasket</p>
         {error && <p role="alert">{error}</p>}
         {error ? (
-          <button className="secondary-button" onClick={signOut}>Log out</button>
+          <div className="chat-actions">
+            <button className="secondary-button" onClick={() => {
+              setError("");
+              setRetry(count => count + 1);
+            }}>Retry</button>
+            <button className="secondary-button" onClick={signOut}>Log out</button>
+          </div>
         ) : <p role="status">Checking session...</p>}
       </section>
     </main>

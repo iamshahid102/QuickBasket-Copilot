@@ -84,9 +84,9 @@ function Conversation({ chatId, onExpired }: Props & { chatId: string }) {
     setTurns([...turns, { message }]);
     try {
       const result = await sendStaffMessage(chatId, message, controller.signal);
-      if (!controller.signal.aborted && result.chat_id === chatId) {
-        setTurns([...turns, { message, result }]);
-      }
+      if (controller.signal.aborted) return;
+      if (result.chat_id !== chatId) throw new Error("Unexpected chat");
+      setTurns([...turns, { message, result }]);
     } catch (caught) {
       if (controller.signal.aborted) return;
       if (caught instanceof ApiError && caught.status === 401) {
@@ -130,8 +130,10 @@ function Conversation({ chatId, onExpired }: Props & { chatId: string }) {
                 busy={deciding}
                 onDecision={decide}
               />
-            ) : result?.reply && (
-              <div className="message-bubble message-bubble-assistant">{result.reply}</div>
+            ) : result && !error && (
+              <div className="message-bubble message-bubble-assistant">
+                {result.reply.trim() || "No reply received. Please try again."}
+              </div>
             )}
           </article>
         ))}

@@ -32,6 +32,7 @@ export default function ChatWindow({ token, customerName }: ChatWindowProps) {
   const sendingRef = useRef(false);
 
   const handleUnauthorized = useCallback(() => {
+    if (sessionStorage.getItem("qb_token") !== token) return;
     clearSession();
     sessionStorage.setItem(NOTICE_KEY, SESSION_EXPIRED_MESSAGE);
     setMessages([]);
@@ -39,7 +40,7 @@ export default function ChatWindow({ token, customerName }: ChatWindowProps) {
     setError("");
     setView("chat");
     router.replace("/");
-  }, [router]);
+  }, [router, token]);
 
   async function sendMessage(text: string) {
     const trimmed = text.trim();
@@ -58,6 +59,7 @@ export default function ChatWindow({ token, customerName }: ChatWindowProps) {
 
     try {
       const response = await sendChat(token, chatId, trimmed);
+      if (sessionStorage.getItem("qb_token") !== token) return;
       setMessages((current) => [
         ...current,
         {

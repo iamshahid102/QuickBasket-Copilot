@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import LogsPanel from "./LogsPanel";
 import TriagePanel from "./TriagePanel";
 import TicketsPanel from "./TicketsPanel";
@@ -13,6 +13,19 @@ type Props = { onLogout: () => void; onExpired: () => void };
 
 export default function StaffDashboard({ onLogout, onExpired }: Props) {
   const [tab, setTab] = useState<Tab>("Chat");
+  const [online, setOnline] = useState(true);
+
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine);
+    update();
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
+    return () => {
+      window.removeEventListener("online", update);
+      window.removeEventListener("offline", update);
+    };
+  }, []);
+
   return (
     <main className="staff-workspace">
       <header className="staff-header">
@@ -35,7 +48,9 @@ export default function StaffDashboard({ onLogout, onExpired }: Props) {
             ))}
           </nav>
           <div className="staff-account">
-            <span>Support staff<small>Connected</small></span>
+            <span>Support staff<small role="status" className={online ? "" : "offline"}>
+              {online ? "Online" : "Offline"}
+            </small></span>
             <button className="secondary-button" onClick={onLogout}>Log out</button>
           </div>
         </div>

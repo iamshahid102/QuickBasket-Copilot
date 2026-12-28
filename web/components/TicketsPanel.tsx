@@ -50,6 +50,7 @@ export default function TicketsPanel({ onExpired }: { onExpired: () => void }) {
         setSelected(null);
       }
       if (!id || action) {
+        if (action) setTickets([]);
         const data = await getStaffTickets(signal);
         if (signal.aborted) return;
         setTickets(data.tickets);
@@ -117,7 +118,7 @@ export default function TicketsPanel({ onExpired }: { onExpired: () => void }) {
           {selected ? (
             <TicketDetail key={selected.ticket_id} ticket={selected} busy={busy}
               change={(action) => run(selected.ticket_id, action)} />
-          ) : !busy && <p>Select an open ticket or enter its ID to view details.</p>}
+          ) : !busy && !error && <p>Select an open ticket or enter its ID to view details.</p>}
         </div>
       </div>
     </section>
