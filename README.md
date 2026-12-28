@@ -10,12 +10,22 @@ Write 2 or 3 lines.
 - [ ] Feature 1: Store tools and privacy
 - [ ] Feature 2: Support chat agent and logs
 - [ ] Feature 3: Guardrails and evals
+- [ ] Feature 8: Guardrails and evals (Phase 2)
+- [ ] Staff backend (same server, staff routes)
+- [ ] Shared login and staff dashboard in `web/` (Features 9 and 10, draft for review)
+
 - [ ] Bonus: ticket triage
 - [ ] Bonus: client change card
 - [ ] Bonus: backend (FastAPI)
 - [ ] Bonus: frontend
 - [ ] Bonus: tracing (LangSmith)
 - [ ] Bonus: GitHub test check
+
+### Planned role-based access
+
+One Next.js app at `http://localhost:3000` will offer Customer and Staff sign-in. Customers use their ID and last four phone digits for chat and their tickets. Staff use the staff password for Chat, Logs, Triage and Tickets. FastAPI validates the session on every protected request. Sign out before changing roles.
+
+Review [the shared login](specs/10-staff-web/spec.md) and [backend permissions](specs/09-staff-backend/spec.md).
 
 ## How to run it
 Write the commands here.

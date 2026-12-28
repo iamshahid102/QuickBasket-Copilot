@@ -20,7 +20,7 @@ Customers need a simple web page to chat with the QuickBasket assistant. They lo
 - As the store owner, I want no keys in the web page and only backend calls, so that nothing secret can leak.
 
 ## 3. Rules
-- W1: A login screen asks for customer ID and the last 4 phone digits, and shows a clear message when the login fails.
+- W1: Customer mode on the shared login asks for customer ID and the last 4 phone digits, and shows a clear message when the login fails.
 - W2: A chat screen shows the conversation, a message box and a Send button. While the assistant works, the button is disabled and a "typing…" note shows.
 - W3: Under each answer, the sources are shown.
 - W4: When a ticket is created, the chat shows its number and status.
@@ -40,7 +40,7 @@ Technical stack rules from `TECH-REQUIREMENTS-PHASE-2.md` section 4 (Frontend co
 There is no browser test framework in this project. Each criterion is checked by the hand checklist in `specs/07-web-chat/tasks.md` (ticked while trying the page in the browser), by code checks (`npx tsc --noEmit`, `npm run build`) and by a secrets check. The backend must be running on `http://localhost:8000`, the web chat on `http://localhost:3000`, and the help index ready. Today is 2026-12-21.
 
 **Login (W1)**
-- W1-a: Given the web chat is open at `http://localhost:3000`, then the first screen asks for customer ID and the last 4 digits of the phone number (two inputs and a login button, with labels).
+- W1-a: Given the web chat is open at `http://localhost:3000`, then Customer is selected by default and asks for customer ID and the last 4 digits of the phone number (two inputs and a login button, with labels).
 - W1-b: Given the customer enters `C-101` and `4567`, when they submit, then the chat screen opens for `C-101` (greeting or name `Ayesha Siddiqui` is shown).
 - W1-c: Given the customer enters `C-101` and `4568` (wrong digits) or `C-999` and `4567` (unknown ID), when they submit, then the same clear error message `Wrong customer ID or digits.` is shown on the login screen and the chat does not open.
 - W1-d: Given the customer enters `C-106` and `0122`, then login works (leading zero).
@@ -107,7 +107,7 @@ There is no browser test framework in this project. Each criterion is checked by
 - No secret is ever typed into a `NEXT_PUBLIC_*` variable; only the backend URL is public.
 
 ## 6. Not included
-- Streaming replies (bonus), staff web page (bonus), deployment (bonus)
+- Streaming replies (bonus), deployment (bonus). The staff web page is now Feature 10 (`specs/10-staff-web`).
 - Real sign-up, password reset or profile editing
 - Uploading help pages from the web
 - Dark mode, themes, animations beyond the `typing…` note
@@ -130,3 +130,4 @@ The client is not available, so these are open points. Each row says what we ass
 - v1 (2026-12-22): first version (Draft), Phase 2 Feature 7 with Next.js + TypeScript stack, merged with the Phase 1 tech rules.
 - v2 (2026-12-22): Qdrant replaced by Pinecone in the docs/secret checks; checked against brief and technical rules; Status Checked.
 - v3 (2026-12-26): hand checks and final checks passed; Status Done.
+- 2026-12-26 (draft amendment): Feature 10 adds Staff mode to the same login. All W1-W8 customer behaviour remains required.

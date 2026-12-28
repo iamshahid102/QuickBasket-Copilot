@@ -163,7 +163,7 @@ Each criterion becomes one test, named with its ID. Tests use temporary SQLite f
 ## 6. Not included
 - The customer web page that shows ticket numbers (Feature 7)
 - Rate limit per customer (20 messages per 10 min) and login lock (5 wrong logins): Feature 8
-- A staff web page to change tickets or approve refunds (bonus; the staff desk is the terminal)
+- A staff web page to change tickets or approve refunds is now Feature 10 (`specs/10-staff-web`); the terminal staff desk stays.
 - Email, SMS or WhatsApp notifications to the customer
 - Deleting tickets, editing ticket summaries, merging two tickets, or changing a ticket's category/priority after creation
 - Real payments or partial refunds

@@ -52,8 +52,9 @@ quickbasket-copilot/
     knowledge.py       Feature 4: help pages, chunks, index, search
     customer_agent.py  Feature 5: customers, login check, the customer assistant
     tickets.py         Feature 6: ticket desk, handover, refund tickets
-    api.py             Feature 5: the FastAPI backend
-  web/                 Feature 7: Next.js + TypeScript customer web chat
+    staff_chat.py      Feature 9: run and resume one staff chat turn
+    api.py             Features 5 and 9: the shared FastAPI backend
+  web/                 Features 7 and 10: shared Next.js + TypeScript app
     app/               App Router pages and layouts
     components/        UI components
     lib/               API client and TypeScript types
@@ -94,7 +95,8 @@ quickbasket-copilot/
 | `PINECONE_NAMESPACE` | `quickbasket_help` | The namespace inside the index that holds the help chunks |
 | `MIN_SCORE` | `0.6` | The search cutoff (K7). Tune it with your evals |
 | `DB_PATH` | `db/quickbasket.db` | The SQLite file for tickets and refunds |
-| `FRONTEND_ORIGIN` | `http://localhost:3000` | The web page address allowed to call the backend. A page served by FastAPI itself does not need it |
+| `FRONTEND_ORIGIN` | `http://localhost:3000` | Single allowed browser origin for both roles (SB9) |
+| `STAFF_PASSWORD` | `change-me-before-use` | The shared staff page password. Never put it in frontend files or logs (SB1) |
 | `MAX_MESSAGES_PER_10_MIN` | `20` | G15 |
 
 ### Frontend settings (`web/.env.local`)
@@ -103,7 +105,7 @@ quickbasket-copilot/
 |---|---|---|
 | `NEXT_PUBLIC_API_BASE_URL` | `http://localhost:8000` | The backend address. This is public, not a secret. Never put Gemini or Pinecone keys here |
 
-Only variables with the `NEXT_PUBLIC_` prefix are visible in the browser. Only public values go there. All secrets stay in the backend `.env` (G18).
+Keep only the public backend address in the frontend environment. Keep secrets in the backend.
 
 ### Commands (uv or pip)
 
@@ -133,7 +135,7 @@ Only variables with the `NEXT_PUBLIC_` prefix are visible in the browser. Only p
 | Start the web chat (build) | `cd web && npm run start` | same |
 
 - Backend: `http://localhost:8000`. Its test page is `http://localhost:8000/docs`.
-- Web chat: `http://localhost:3000` (matches `FRONTEND_ORIGIN`).
+- Shared login and both workspaces: `http://localhost:3000`.
 
 The rest of these documents write the uv form. With pip, drop `uv run`.
 
@@ -236,7 +238,7 @@ The rest of these documents write the uv form. With pip, drop `uv run`.
 ### `copilot/api.py`
 | Name | Returns |
 |---|---|
-| `create_app(model=None, store=None, desk=None, search=None, customers=None, log_path="logs/copilot.jsonl", frontend_origin=None, max_messages=None)` | A FastAPI app. Anything left as `None` is made from the settings (so tests pass fakes) |
+| `create_app(model=None, store=None, desk=None, search=None, customers=None, log_path="logs/copilot.jsonl", frontend_origin=None, max_messages=None, staff_password=None)` | A FastAPI app. Anything left as `None` is made from the settings (so tests pass fakes). `staff_password=None` reads the optional `STAFF_PASSWORD`; when it is missing, staff login is off with 503. A test can pass a password |
 
 | Endpoint | Request | Answer |
 |---|---|---|
@@ -247,6 +249,27 @@ The rest of these documents write the uv form. With pip, drop `uv run`.
 | `GET /api/tickets` | header | `{"tickets": [...]}` from `desk.for_customer` |
 
 In `POST /api/chat`, **before** the agent runs, `detect_handover(message)` decides if a ticket is needed (T4: safety, legal, asked for a person). Then the agent answers. If a ticket was created or found, the reply ends with its number, its status and "Our team replies within 24 hours." (T9).
+
+### Staff routes (Feature 9)
+
+The same app serves the staff page. Staff tokens live in a separate in-memory store from customer tokens. All routes need `Authorization: Bearer <staff token>` except staff login. The staff chat uses `build_agent` (the Phase 1 agent) and thread ID `staff:<chat_id>`.
+
+| Endpoint | Request | Answer |
+|---|---|---|
+| `POST /api/staff/login` | `{"password": "..."}` | 200 `{"token", "name": "Support staff"}`. Wrong: 401 `{"detail": "Wrong staff password."}`. Missing setting: 503 `{"detail": "Staff login is not configured."}` |
+| `POST /api/staff/logout` | staff header | `{"ok": true}`; the staff token stops working |
+| `POST /api/staff/chat` | staff header + `{"chat_id": "chat-1", "message": "..."}` | 200 `{"chat_id", "reply", "tool_steps", "pending_approval"}` |
+| `POST /api/staff/chat/approval` | staff header + `{"chat_id", "decision": "approve" OR "reject", "reason": "..."}` | 200 same staff chat shape. No waiting refund: 409 `{"detail": "No refund waiting for approval."}`. Bad decision: 400 `{"detail": "Decision must be approve or reject."}` |
+| `GET /api/staff/logs?last=20` | staff header | 200 `{"summary": {8 counts}, "lines": [readable text]}`; `last` is 1 to 200, default 20 |
+| `POST /api/staff/triage` | staff header + `{"message": "..."}` | 200 `{"category", "priority", "language", "order_id", "summary", "needs_human"}`; empty: 400 |
+| `GET /api/staff/tickets` | staff header | 200 `{"tickets": [full ticket dicts]}` from `desk.open_tickets()` |
+| `GET /api/staff/tickets/{ticket_id}` | staff header | 200 full ticket dict, or 404 `{"detail": "Ticket not found."}` |
+| `POST /api/staff/tickets/{ticket_id}/reply` | staff header + `{"text": "..."}` | 200 `{"ok": true, "ticket_id", "status": "waiting_on_customer"}` or `{"ok": false, "error": ...}` |
+| `POST /api/staff/tickets/{ticket_id}/status` | staff header + `{"status": "resolved"}` | 200 `{"ok": true, "ticket_id", "status"}` or `{"ok": false, "error": ...}` |
+| `POST /api/staff/tickets/{ticket_id}/approve-refund` | staff header | 200 `{"ok": true, "refund_id", "amount"}` or `{"ok": false, "error": ...}` |
+| `POST /api/staff/tickets/{ticket_id}/reject-refund` | staff header + `{"reason": "..."}` | 200 `{"ok": true}` or `{"ok": false, "error": ...}` |
+
+A waiting refund in `pending_approval` has exactly `tool`, `order_id`, `sku`, `reason`, `amount` and `description`. All staff ticket changes write `ticket_updated`; a paid refund also writes `refund_paid`; staff login writes `staff_login` with `ok` only. Only successful staff login returns a staff token. Never return passwords, keys or stack traces.
 
 ### `copilot/cli.py`
 | Command | What it does |
@@ -270,11 +293,21 @@ In `POST /api/chat`, **before** the agent runs, `detect_handover(message)` decid
 - No API keys, no secrets and no secret names in any file under `web/` (including `NEXT_PUBLIC_*`). `web/.env.example` lists only `NEXT_PUBLIC_API_BASE_URL`.
 - The session token is kept in memory or `sessionStorage`, never in the URL, never in logs. "Log out" calls `POST /api/logout`, then removes the token and returns to the login screen (W7).
 - Any 401 from the backend returns the customer to the login screen and clears the token.
-- The UI must work at a phone-sized width (about 375 px) without horizontal scrolling (W8).
+- The customer UI must work at a phone-sized width (about 375 px) without horizontal scrolling (W8).
 - `cd web && npx tsc --noEmit` and `cd web && npm run build` must pass with no errors.
 
+### Staff frontend contract (`web/`)
+- Use one strict Next.js App Router app. At `/`, Customer (default) uses `POST /api/login` and Staff uses `POST /api/staff/login`. Keep both response shapes unchanged. On success open customer chat or the staff dashboard at `/dashboard`, respectively.
+- FastAPI enforces role-based access control (RBAC) by resolving the bearer token in the required session store. Missing, invalid, expired or wrong-role tokens get 401 before any protected read or action. Ignore client role claims. Keep customer ownership checks. CORS permits only `FRONTEND_ORIGIN`.
+- The staff page calls only the staff endpoints above (`NEXT_PUBLIC_API_BASE_URL`). It never calls the customer endpoints, Gemini or Pinecone directly.
+- Share `web/lib/api.ts` and `web/lib/types.ts`. Each protected call uses only the matching token. Never send credentials to the other login endpoint. Clear fields when switching forms.
+- The staff token is kept in `sessionStorage` under `qb_staff_token`, never in the URL, never in logs. "Log out" calls `POST /api/staff/logout`, removes the token and shows the login screen (SW7).
+- Keep one active session per tab. On logout or a protected 401 clear both tokens, identity, chat, tickets, approvals and cached data. Ignore late responses from previous sessions. If both tokens exist, clear them and require login. Guard direct navigation and browser Back. Validate restored staff access with an authenticated staff request before showing protected content.
+- The staff page targets a laptop screen (about 1280 px) without horizontal scrolling. The customer page keeps its phone layout.
+- `cd web && npx tsc --noEmit` and `cd web && npm run build` must pass with no errors. `web/.next` must contain no secret.
+
 ### Rules for all code
-- Never create a model inside `store.py`, `triage.py`, `safety.py`, `logs.py`, `agent.py`, `knowledge.py`, `tickets.py`, `customer_agent.py` or `api.py`. Always use the `model` passed in, so tests can pass the fake one. Only `config.py` reads keys and creates real clients.
+- Never create a model inside `store.py`, `triage.py`, `safety.py`, `logs.py`, `agent.py`, `knowledge.py`, `tickets.py`, `customer_agent.py`, `staff_chat.py` or `api.py`. Always use the `model` passed in, so tests can pass the fake one. Only `config.py` reads keys and creates real clients.
 - No global variables that hold data: two stores, two agents or two apps never share tickets, refunds, chats, tokens or rate-limit counters. (The rate limiters of G15 and G16 live inside `create_app`, counted per app instance.)
 - LangChain 1.x only: `create_agent` and middleware. Not `AgentExecutor`, `initialize_agent` or `LLMChain`. Never `langchain-community`.
 
@@ -317,7 +350,7 @@ Every new ticket is triaged with `triage_message` (R19 to R23, X4). If triage fa
 
 File: `logs/copilot.jsonl` (or the `log_path` given). One JSON object per line.
 
-Every line has: `time` (ISO format, like `2026-12-21T14:05:09`), `level`, `event`, and `thread_id` when there is a chat. Every customer-assistant line also has `customer_id` (A12). Never log session tokens or keys (A12, G18).
+Every line has: `time` (ISO format, like `2026-12-21T14:05:09`), `level`, `event`, and `thread_id` when there is a chat. Every customer-assistant line also has `customer_id` (A12). Staff chat lines use `staff:<chat_id>` in `thread_id`; staff login lines use `staff_login` with `ok` only. Never log session tokens, the staff password or keys (A12, G18, SB10).
 
 ### Phase 1 events
 | Event | Level | Extra keys |
@@ -341,6 +374,7 @@ Every line has: `time` (ISO format, like `2026-12-21T14:05:09`), `level`, `event
 | `refund_paid` | INFO | `refund_id`, `amount` |
 | `refund_ticket` | INFO | `ticket_id`, `amount` |
 | `rate_limited` | WARNING | `customer_id` |
+| `staff_login` | INFO / WARNING when wrong | `ok` (never the password) |
 
 Example line:
 ```
@@ -390,10 +424,11 @@ Read the official docs for each part (links in the assignment, Part 1). Notes:
 - Phase 1 test files: `tests/test_setup.py`, `test_store.py`, `test_agent.py`, `test_logs.py`, `test_guardrails.py` and `test_triage.py`.
 - Phase 2 tests never call Gemini or Pinecone. Use `ScriptedChatModel`, `fake_embeddings()`, `fake_pinecone()`, `TicketDesk(":memory:")` and FastAPI's `TestClient(create_app(...fakes...))`.
 - The fake embeddings give the **same** numbers for the same text, and unrelated numbers for different text. So searching the exact text of a chunk finds it with a score near 1, and other text scores low.
-- Phase 2 test files (minimum): `tests/test_setup.py` (3 new setup tests + Phase 1 setup tests), `tests/test_knowledge.py` (8), `tests/test_customer_agent.py` and `tests/test_api.py` (10 together, agent and backend), `tests/test_tickets.py` (12), `tests/test_phase2_guardrails.py` (10, guardrails and evals). Keep the Phase 1 test files green.
+- Phase 2 test files (minimum): `tests/test_setup.py` (3 new setup tests + Phase 1 setup tests), `tests/test_knowledge.py` (8), `tests/test_customer_agent.py` and `tests/test_api.py` (10 together, agent and backend), `tests/test_tickets.py` (12), `tests/test_phase2_guardrails.py` (10, guardrails and evals). Staff backend tests: `tests/test_staff_api.py`. Keep the Phase 1 test files green.
 - Every acceptance criterion in a spec has its own test, named with its ID, like `test_R11b_day_8_is_too_late` or `test_T8_over_1000_becomes_ticket`.
 - Use a temporary folder (pytest's `tmp_path`) for log files and SQLite files in tests.
 - Frontend checks (Feature 7): `cd web && npx tsc --noEmit`, `cd web && npm run build`, and the hand checklist in `specs/07-web-chat/tasks.md`, ticked while you try the page in the browser. No frontend test framework is required.
+- Staff frontend checks (Feature 10): `cd web && npx tsc --noEmit`, `cd web && npm run build`, the hand checklist in `specs/10-staff-web/tasks.md`, and a secret scan of `web/` and `web/.next`. No frontend test framework is required.
 - Run the whole suite (`uv run pytest`) before saying a task is done. Phase 1 tests must stay green (P7).
 
 ---

@@ -111,7 +111,7 @@ Each criterion becomes one test, named with its ID. Day numbers count from the d
 ## 6. Not included
 - Input checks, three strikes, leak check, personal-data hiding in messages, approval, limits (Feature 3)
 - The eval runner and `evals/results.md` (Feature 3)
-- Ticket triage and any web or API front end (Phase 1 only; Phase 2 adds triage as mandatory for customer tickets, the FastAPI backend and the Next.js web chat: see `specs/04-triage`, `specs/05-customer-agent`, `specs/06-tickets`, `specs/07-web-chat`)
+- Ticket triage and any web or API front end (Phase 1 only; Phase 2 adds triage as mandatory for customer tickets, the FastAPI backend and the Next.js web chat: see `specs/04-triage`, `specs/05-customer-agent`, `specs/06-tickets`, `specs/07-web-chat`). The staff web page is now Feature 10 (`specs/10-staff-web`).
 - Saving chats after the program closes (memory lives in the program)
 - Printing the reply word by word
 

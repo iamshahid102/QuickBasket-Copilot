@@ -120,7 +120,7 @@ Each criterion becomes one test, named with its ID. Day numbers count from the d
 ## 6. Not included
 - Changing or improving the client's phrase list
 - Detecting encoded or translated attacks in code
-- Approving refunds from a web page (bonus), or saving a pending approval after the program closes
+- Approving refunds from the staff web page is now Feature 10 (`specs/10-staff-web`); saving a pending approval after the program closes is still not included
 - Editing a refund before approving it (staff only approve or reject)
 - Triage for customer tickets (Phase 2 X4/T6; kept as mandatory in `specs/04-triage` and `specs/06-tickets`)
 

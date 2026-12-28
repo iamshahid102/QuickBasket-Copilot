@@ -125,7 +125,7 @@ Each criterion becomes one test, named with its ID. Tests use the fake chat mode
 - Rate limit per customer (20 messages per 10 minutes) and login lock (5 wrong attempts): Feature 8 (G15, G16)
 - Real sign-up, passwords, password reset, email or SMS
 - Remembering sessions or chats after the backend restarts (LangGraph in-memory checkpointer only)
-- Staff web page or customer refund approval (bonus / never)
+- Customer refund approval (never). The staff web page is now Feature 10 (`specs/10-staff-web`); its backend routes are Feature 9.
 
 ## 7. Questions and client answers
 The client is not available, so these are open points. Each row says what we assume. Confirm each one with your lead, then change the row to the client's answer.
