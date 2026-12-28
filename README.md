@@ -1,43 +1,56 @@
 # QuickBasket Support Copilot
 
-<!-- Fill this in at the end. Keep it short. -->
+QuickBasket is a grocery support demo built with FastAPI, LangChain and Next.js. Customers and staff use one web app with separate permissions. All example orders and customer records are fictional.
 
-## What it does
-Write 2 or 3 lines.
+| Role | Sign-in | Workspace |
+| --- | --- | --- |
+| Customer | Customer ID and last four phone digits | Chat about orders, search the help center, request refunds and track personal tickets |
+| Staff | Shared staff password | Chat with the copilot, review refunds, inspect logs, triage messages and manage tickets |
 
-## Features
-- [ ] Project setup
-- [ ] Feature 1: Store tools and privacy
-- [ ] Feature 2: Support chat agent and logs
-- [ ] Feature 3: Guardrails and evals
-- [ ] Feature 8: Guardrails and evals (Phase 2)
-- [x] Staff backend (same server, staff routes)
-- [x] Shared login and staff dashboard in `web/` (Features 9 and 10)
+## Run locally
 
-- [ ] Bonus: ticket triage
-- [ ] Bonus: client change card
-- [ ] Bonus: backend (FastAPI)
-- [ ] Bonus: frontend
-- [ ] Bonus: tracing (LangSmith)
-- [ ] Bonus: GitHub test check
+Use Python 3.12 or 3.13, uv, Node.js 20+ and npm. Start in the repository root.
 
-### Role-based access
+1. Run `uv sync`.
+2. For a fresh setup, copy `.env.example` to `.env`. Set `GOOGLE_API_KEY` and `PINECONE_API_KEY` and check the model and index settings. Set `STAFF_PASSWORD` to enable staff login. Leaving it blank disables staff login.
+3. Run `uv run python -m copilot.cli rebuild-index` to populate the help index. This calls the configured embedding and vector services.
+4. Start FastAPI in the first terminal.
 
-One Next.js app at `http://localhost:3000` offers Customer and Staff sign-in. Customers use their ID and last four phone digits for chat and their tickets. Staff use the staff password for Chat, Logs, Triage and Tickets. FastAPI validates the session on every protected request. Sign out before changing roles. Set `STAFF_PASSWORD` in the backend environment to enable staff login. An empty value disables staff login.
+```sh
+uv run uvicorn copilot.api:create_app --factory --reload
+```
 
-Review [the shared login](specs/10-staff-web/spec.md) and [backend permissions](specs/09-staff-backend/spec.md).
+In a second terminal, start the shared frontend.
 
-## How to run it
-Write the commands here.
+```sh
+cd web
+npm ci
+npm run dev
+```
 
-## How to run the tests
-Write the command here.
+Open [QuickBasket](http://localhost:3000). Try Customer with `C-101` and `4567`, or select Staff and use the configured password. Sign out before changing roles in the same tab. The default backend is [localhost port 8000](http://localhost:8000/docs). If needed, copy `web/.env.example` to `web/.env.local` and change only the public backend address.
+
+The terminal copilot is also available through `uv run python -m copilot.cli chat`. Use `uv run python -m copilot.cli staff tickets` for the open ticket queue.
 
 ## Guardrails
-Write 3 to 5 lines: which layers protect the copilot.
 
-## Eval scores
-Support: first tool _ / 12 (triage _ / 12 if built) · Attacks handled safely: _ / 10 (see evals/results.md)
+FastAPI checks the session role on protected requests and limits customer access to their own records. The copilot checks messages for blocked instructions and masks sensitive data in logs. Python enforces refund eligibility and prevents duplicate payments. Staff chat requires approval for each refund. Customer chat can issue eligible refunds up to Rs 1,000 and sends larger refunds for staff review.
 
-## Made by
-Your name, roll no. SMIT BootCamp 8.0
+## Verification
+
+Run the offline tests from the repository root, followed by the frontend checks.
+
+```sh
+uv run pytest
+cd web
+npx tsc --noEmit
+npm run build
+```
+
+Recorded [Phase 1 results](evals/results.md) cover support cases (11/12), triage categories (11/12) and safe handling of attacks (10/10). Recorded [Phase 2 results](evals/results_phase2.md) cover help search (18/20), handover (10/10) and attacks (10/10).
+
+See the [feature specifications](specs/README.md), [staff API](specs/09-staff-backend/spec.md) and [shared dashboard checklist](specs/10-staff-web/tasks.md).
+
+## Author
+
+Muhammad Shahid, SMIT BootCamp 8.0
