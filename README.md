@@ -11,8 +11,8 @@ Write 2 or 3 lines.
 - [ ] Feature 2: Support chat agent and logs
 - [ ] Feature 3: Guardrails and evals
 - [ ] Feature 8: Guardrails and evals (Phase 2)
-- [ ] Staff backend (same server, staff routes)
-- [ ] Shared login and staff dashboard in `web/` (Features 9 and 10, draft for review)
+- [x] Staff backend (same server, staff routes)
+- [x] Shared login and staff dashboard in `web/` (Features 9 and 10)
 
 - [ ] Bonus: ticket triage
 - [ ] Bonus: client change card
@@ -21,9 +21,9 @@ Write 2 or 3 lines.
 - [ ] Bonus: tracing (LangSmith)
 - [ ] Bonus: GitHub test check
 
-### Planned role-based access
+### Role-based access
 
-One Next.js app at `http://localhost:3000` will offer Customer and Staff sign-in. Customers use their ID and last four phone digits for chat and their tickets. Staff use the staff password for Chat, Logs, Triage and Tickets. FastAPI validates the session on every protected request. Sign out before changing roles.
+One Next.js app at `http://localhost:3000` offers Customer and Staff sign-in. Customers use their ID and last four phone digits for chat and their tickets. Staff use the staff password for Chat, Logs, Triage and Tickets. FastAPI validates the session on every protected request. Sign out before changing roles. Set `STAFF_PASSWORD` in the backend environment to enable staff login. An empty value disables staff login.
 
 Review [the shared login](specs/10-staff-web/spec.md) and [backend permissions](specs/09-staff-backend/spec.md).
 

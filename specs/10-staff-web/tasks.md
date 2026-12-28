@@ -10,7 +10,7 @@
 - [x] 4 (SW4, SW5): Add the Logs tab and the Triage tab. | Files: `web/components/LogsPanel.tsx`, `web/components/TriagePanel.tsx`, `web/lib/api.ts` | Done when: summary counts and 20 lines load; Refresh works; triage shows all 6 fields; empty message is not sent.
 - [x] 5 (SW6): Add the Tickets tab with open list, details, reply, status, approve refund and reject refund. | Files: `web/components/TicketsPanel.tsx`, `web/lib/api.ts`, `web/lib/types.ts` | Done when: urgent ticket is first; each action shows success or the backend error; the list refreshes after an action.
 - [x] 6 (SW7, SW8): Finish the layout, empty and error states, `web/.env.example`, and run the hand checklist below. | Files: `web/app/globals.css`, all staff components, `specs/10-staff-web/tasks.md` | Done when: every checklist item passes, the secret scan is clean, and `npx tsc --noEmit` passes.
-- [ ] Last: Run `cd web && npm run build`, check the spec, plan, tasks and code agree, and set Status Done with a change-log date. | Files: `specs/10-staff-web/spec.md` | Done when: the build passes, the build secret scan is clean, the checklist is ticked and the spec is Done.
+- [x] Last: Run `cd web && npm run build`, check the spec, plan, tasks and code agree, and set Status Done with a change-log date. | Files: `specs/10-staff-web/spec.md` | Done when: the build passes, the build secret scan is clean, the checklist is ticked and the spec is Done.
 
 ## Hand checklist
 
