@@ -46,6 +46,12 @@ class LoginRequest(BaseModel):
     last4: Any
 
 
+class StaffLoginRequest(BaseModel):
+    """Handle invalid password types with the same generic login failure."""
+
+    password: Any = None
+
+
 class ChatRequest(BaseModel):
     """Chat body for one customer message (A8, A9)."""
 
@@ -114,6 +120,7 @@ def create_app(
     log_path: str | Path = "logs/copilot.jsonl",
     frontend_origin: str | None = None,
     max_messages: int | None = None,
+    staff_password: str | None = None,
 ) -> FastAPI:
     """Create a FastAPI app with its own sessions, rate state and agent."""
     own_model = model if model is not None else config.get_model()
@@ -133,6 +140,8 @@ def create_app(
     )
 
     sessions: dict[str, str] = {}
+    staff_sessions: set[str] = set()
+    password = config.staff_password() if staff_password is None else staff_password
     message_times: dict[str, list[float]] = {}
     login_failures: dict[str, list[float]] = {}
     locks: dict[str, float] = {}
@@ -145,7 +154,7 @@ def create_app(
         log_path=log_path,
     )
 
-    app = FastAPI(title="QuickBasket Customer Assistant")
+    app = FastAPI(title="QuickBasket Support Copilot")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[own_origin],
@@ -169,6 +178,36 @@ def create_app(
     def current_customer(token: str = Depends(require_token)) -> str:
         """Return the logged-in customer ID for a valid bearer token (A2, A3)."""
         return sessions[token]
+
+    def require_staff(request: Request) -> str:
+        """Authorize only staff sessions issued by this app."""
+        token = _bearer_token(request.headers.get("authorization"))
+        if token is None or token not in staff_sessions:
+            raise HTTPException(status_code=401, detail="Not authenticated.")
+        return token
+
+    @app.post("/api/staff/login")
+    def staff_login(body: StaffLoginRequest) -> dict[str, str]:
+        """Authenticate staff without writing credentials to the audit log."""
+        ok = (
+            bool(password)
+            and isinstance(body.password, str)
+            and secrets.compare_digest(body.password.encode(), password.encode())
+        )
+        log_event(log_path, "staff_login", level="INFO" if ok else "WARNING", ok=ok)
+        if not password:
+            raise HTTPException(status_code=503, detail="Staff login is not configured.")
+        if not ok:
+            raise HTTPException(status_code=401, detail="Wrong staff password.")
+        token = secrets.token_urlsafe(32)
+        staff_sessions.add(token)
+        return {"token": token, "name": "Support staff"}
+
+    @app.post("/api/staff/logout")
+    def staff_logout(token: str = Depends(require_staff)) -> dict[str, bool]:
+        """Revoke this staff session without changing customer sessions."""
+        staff_sessions.discard(token)
+        return {"ok": True}
 
     @app.get("/api/health")
     def health() -> dict[str, str]:

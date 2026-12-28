@@ -13,6 +13,12 @@ from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from pinecone import Pinecone
 
 
+def staff_password() -> str:
+    """Return the optional shared staff password, empty when disabled."""
+    load_dotenv()
+    return os.getenv("STAFF_PASSWORD", "").strip()
+
+
 def _setting(name: str) -> str:
     """Read one setting from the environment (and .env) and fail clearly if empty."""
     load_dotenv()
