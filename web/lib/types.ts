@@ -78,3 +78,9 @@ export type StaffChatResponse = {
   tool_steps: string[];
   pending_approval: StaffApproval | null;
 };
+
+export type StaffDecisionRequest = {
+  chat_id: string;
+  decision: "approve" | "reject";
+  reason: string;
+};

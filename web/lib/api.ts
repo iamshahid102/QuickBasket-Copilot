@@ -8,6 +8,7 @@ import type {
   LoginResponse,
   LogoutResponse,
   StaffChatResponse,
+  StaffDecisionRequest,
   StaffLoginRequest,
   StaffLoginResponse,
   TicketsResponse,
@@ -167,4 +168,18 @@ export async function staffLogout(): Promise<void> {
   } finally {
     clearSession();
   }
+}
+
+export function sendStaffDecision(
+  chatId: string,
+  decision: StaffDecisionRequest["decision"],
+  reason: string,
+  signal: AbortSignal,
+): Promise<StaffChatResponse> {
+  const body: StaffDecisionRequest = { chat_id: chatId, decision, reason };
+  return staffRequest("/api/staff/chat/approval", {
+    method: "POST",
+    body: JSON.stringify(body),
+    signal,
+  });
 }

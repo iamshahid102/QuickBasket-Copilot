@@ -674,3 +674,40 @@ a {
   .staff-account { gap: 8px; font-size: 0.8rem; }
   .staff-history, .staff-chat > header, .staff-chat .chat-composer { padding: 12px; }
 }
+
+.refund-card {
+  width: min(100%, 460px);
+  min-width: 0;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-top: 4px solid var(--brand);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 5px 16px #1534220a;
+}
+
+.refund-card header, .refund-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.refund-card h2 { font-size: 1.05rem; margin: 0; }
+.refund-card strong { color: var(--brand-dark); font-size: 1.25rem; }
+.refund-card dl {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding-block: 16px;
+  border-block: 1px solid var(--border);
+}
+
+.refund-card dt { color: var(--muted); font-size: 0.83rem; }
+.refund-card dd { margin: 3px 0 0; font-weight: 600; overflow-wrap: anywhere; }
+.refund-actions { justify-content: flex-end; }
+.refund-actions button { width: auto; padding: 10px 18px; font-size: 0.95rem; }
+.refund-card form .primary-button { background: var(--danger); }
+.refund-card .field { margin-bottom: 14px; }
+.refund-card .typing-note { margin-top: 10px; }

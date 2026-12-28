@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ApiError, sendStaffMessage } from "@/lib/api";
-import type { StaffChatResponse } from "@/lib/types";
+import { ApiError, sendStaffDecision, sendStaffMessage } from "@/lib/api";
+import ApprovalCard from "./ApprovalCard";
+import type { StaffChatResponse, StaffDecisionRequest } from "@/lib/types";
 
 type Props = { onExpired: () => void };
 type Turn = { message: string; result?: StaffChatResponse; error?: string };
@@ -27,6 +28,7 @@ export default function StaffChat({ onExpired }: Props) {
 function Conversation({ chatId, onExpired }: Props & { chatId: string }) {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [draft, setDraft] = useState("");
+  const [deciding, setDeciding] = useState(false);
   const active = useRef<AbortController | null>(null);
   const history = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -41,6 +43,36 @@ function Conversation({ chatId, onExpired }: Props & { chatId: string }) {
     if (list) list.scrollTop = list.scrollHeight;
     if (!sending && !waiting) input.current?.focus();
   }, [turns, sending, waiting]);
+
+  async function decide(decision: StaffDecisionRequest["decision"], reason: string) {
+    if (!last?.result?.pending_approval || active.current) return;
+    const previous = last.result;
+    const controller = new AbortController();
+    active.current = controller;
+    setDeciding(true);
+    const earlier = turns.slice(0, -1);
+    setTurns([...earlier, { ...last, error: undefined }]);
+    try {
+      const next = await sendStaffDecision(chatId, decision, reason, controller.signal);
+      if (controller.signal.aborted) return;
+      if (next.chat_id !== chatId) throw new Error("Unexpected chat");
+      const result = { ...next, tool_steps: [...previous.tool_steps, ...next.tool_steps] };
+      setTurns([...earlier, { message: last.message, result }]);
+    } catch (caught) {
+      if (controller.signal.aborted) return;
+      if (caught instanceof ApiError && caught.status === 401) {
+        onExpired();
+        return;
+      }
+      const conflict = caught instanceof ApiError && caught.status === 409;
+      const result = conflict ? { ...previous, pending_approval: null } : previous;
+      const error = caught instanceof ApiError ? caught.detail : "Could not confirm the decision.";
+      setTurns([...earlier, { message: last.message, result, error }]);
+    } finally {
+      active.current = null;
+      if (!controller.signal.aborted) setDeciding(false);
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -92,7 +124,12 @@ function Conversation({ chatId, onExpired }: Props & { chatId: string }) {
               </ol>
             )}
             {result?.pending_approval ? (
-              <p role="status">Refund waiting for staff approval.</p>
+              <ApprovalCard
+                key={result.pending_approval.order_id + ":" + result.pending_approval.sku}
+                approval={result.pending_approval}
+                busy={deciding}
+                onDecision={decide}
+              />
             ) : result?.reply && (
               <div className="message-bubble message-bubble-assistant">{result.reply}</div>
             )}
