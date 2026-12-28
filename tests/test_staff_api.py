@@ -258,3 +258,32 @@ def test_SB6_staff_logs_summary_lines_and_limits(
     assert all(value not in response.text for value in ("03001234567", "dummy-log-key", token))
     assert len(client.get(url).json()["lines"]) == 20
     assert len(client.get(url, params={"last": 200}).json()["lines"]) == 23
+
+
+def test_SB7_staff_triage_ok_empty_and_error(tmp_path: Path) -> None:
+    """Reject blank input, handle model failure and recover in the same session."""
+    path = tmp_path / "events.jsonl"
+    expected = {
+        "category": "order_status", "priority": "normal", "language": "english",
+        "order_id": "QB-1005", "summary": "Customer asks about delivery.",
+        "needs_human": False,
+    }
+    client, model, _ = staff_chat(path, ["invalid private output", {**expected, "order_id": None}])
+    url = "/api/staff/triage"
+    for message in ("", "  \t "):
+        response = client.post(url, json={"message": message})
+        assert response.status_code == 400
+        assert response.json() == {"detail": "Please give a message to triage."}
+    assert not model.received
+
+    body = {"message": "Where is my order QB-1005?"}
+    failed = client.post(url, json=body)
+    assert failed.status_code == 503
+    assert "triage" in failed.json()["detail"].lower()
+    assert "invalid private output" not in failed.text + path.read_text(encoding="utf-8")
+    assert any(row["event"] == "error" for row in events(path))
+
+    response = client.post(url, json=body)
+    assert response.status_code == 200
+    assert response.json() == expected
+    assert not any(row["event"] == "ticket_created" for row in events(path))

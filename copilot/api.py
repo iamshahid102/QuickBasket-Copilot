@@ -29,6 +29,7 @@ from copilot.staff_chat import (
 )
 from copilot.store import Store
 from copilot.tickets import REASONS, detect_handover
+from copilot.triage import TicketTriage, triage_message
 
 CHAT_ERROR_REPLY = (
     "Sorry, something went wrong on our side. "
@@ -56,6 +57,12 @@ class StaffLoginRequest(BaseModel):
     """Handle invalid password types with the same generic login failure."""
 
     password: Any = None
+
+
+class TriageRequest(BaseModel):
+    """One support message for staff classification."""
+
+    message: str
 
 
 class ApprovalRequest(BaseModel):
@@ -254,6 +261,18 @@ def create_app(
             "summary": summarize_logs(log_path),
             "lines": last_log_lines(log_path, count),
         }
+
+    @app.post("/api/staff/triage", dependencies=[Depends(require_staff)])
+    def staff_triage(body: TriageRequest) -> TicketTriage:
+        """Classify one message without opening a ticket (SB7)."""
+        if not body.message.strip():
+            raise HTTPException(400, "Please give a message to triage.")
+        try:
+            return triage_message(body.message, own_model)
+        except Exception as exc:
+            # Validation errors may include private model output.
+            log_event(log_path, "error", where="staff triage", error=type(exc).__name__)
+            raise HTTPException(503, "Triage is unavailable. Please try again.") from None
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
