@@ -76,7 +76,37 @@ a {
   box-shadow: 0 12px 32px rgba(28, 43, 36, 0.08);
 }
 
+.login-modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  margin: 22px 0;
+  padding: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.login-modes button {
+  min-height: 42px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.login-modes button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--brand-dark);
+  box-shadow: 0 1px 4px rgba(28, 43, 36, 0.15);
+}
+
 .login-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 1.15rem;
   margin: 0;
   color: var(--brand);
   font-weight: 700;

@@ -7,6 +7,8 @@ import type {
   LoginRequest,
   LoginResponse,
   LogoutResponse,
+  StaffLoginRequest,
+  StaffLoginResponse,
   TicketsResponse,
 } from "./types";
 
@@ -101,4 +103,56 @@ export async function getTickets(token: string): Promise<TicketsResponse> {
     method: "GET",
     headers: authHeaders(token),
   });
+}
+
+/** Storage selects a landing page only. FastAPI authorizes every request. */
+export function currentRole(): "staff" | "customer" | null {
+  const staff = sessionStorage.getItem("qb_staff_token");
+  const customer = sessionStorage.getItem("qb_token");
+  if (staff && customer) {
+    clearSession();
+    return null;
+  }
+  return staff ? "staff" : customer ? "customer" : null;
+}
+
+export function clearSession(): void {
+  for (const key of ["qb_token", "qb_name", "qb_staff_token", "qb_staff_name"]) {
+    sessionStorage.removeItem(key);
+  }
+}
+
+export async function staffLogin(password: string): Promise<void> {
+  const body: StaffLoginRequest = { password };
+  const result = await request<StaffLoginResponse>("/api/staff/login", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  clearSession();
+  sessionStorage.setItem("qb_staff_token", result.token);
+  sessionStorage.setItem("qb_staff_name", result.name);
+}
+
+export async function validateStaffSession(signal: AbortSignal): Promise<void> {
+  const token = sessionStorage.getItem("qb_staff_token");
+  if (!token) throw new ApiError(401, "Please log in.");
+  await request<unknown>("/api/staff/tickets", {
+    headers: authHeaders(token),
+    cache: "no-store",
+    signal,
+  });
+}
+
+export async function staffLogout(): Promise<void> {
+  const token = sessionStorage.getItem("qb_staff_token");
+  try {
+    if (token) {
+      await request<LogoutResponse>("/api/staff/logout", {
+        method: "POST",
+        headers: authHeaders(token),
+      });
+    }
+  } finally {
+    clearSession();
+  }
 }

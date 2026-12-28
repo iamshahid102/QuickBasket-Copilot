@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { currentRole } from "@/lib/api";
 import ChatWindow from "@/components/ChatWindow";
 
 type Session = {
@@ -16,7 +17,7 @@ export default function ChatPage() {
 
   useEffect(() => {
     const token = sessionStorage.getItem("qb_token");
-    if (!token) {
+    if (!token || currentRole() !== "customer") {
       router.replace("/");
       return;
     }

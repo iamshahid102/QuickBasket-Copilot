@@ -54,3 +54,11 @@ export type UiMessage = {
   sources: string[];
   ticket: ChatTicket | null;
 };
+
+export type LoginFormProps = {
+  submitting: boolean;
+  setSubmitting: (value: boolean) => void;
+};
+
+export type StaffLoginRequest = { password: string };
+export type StaffLoginResponse = { token: string; name: "Support staff" };
