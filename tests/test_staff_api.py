@@ -22,12 +22,13 @@ from tests.fakes import FakeChatModel, fake_embeddings, fake_pinecone, tool_call
 def client_for(
     path: Path, password: str | None = "test-staff", *,
     model: FakeChatModel | None = None, store: Store | None = None,
+    desk: TicketDesk | None = None,
 ) -> TestClient:
     """Build an isolated offline app."""
     return TestClient(create_app(
         model=model or FakeChatModel(replies=[]),
         store=store or Store(today="2026-12-21"),
-        desk=TicketDesk(":memory:"),
+        desk=desk or TicketDesk(":memory:"),
         search=HelpSearch(fake_pinecone(), fake_embeddings()),
         frontend_origin="http://localhost:3000",
         max_messages=20,
@@ -287,3 +288,90 @@ def test_SB7_staff_triage_ok_empty_and_error(tmp_path: Path) -> None:
     assert response.status_code == 200
     assert response.json() == expected
     assert not any(row["event"] == "ticket_created" for row in events(path))
+
+
+TICKETS = "/api/staff/tickets"
+
+
+def ticket_client(path: Path, desk: TicketDesk, store: Store) -> TestClient:
+    """Use the supplied desk and store for staff requests."""
+    client = client_for(path, desk=desk, store=store)
+    login = client.post("/api/staff/login", json={"password": "test-staff"})
+    client.headers["Authorization"] = "Bearer " + login.json()["token"]
+    return client
+
+
+def test_SB8_staff_ticket_desk_routes(tmp_path: Path) -> None:
+    path = tmp_path / "events.jsonl"
+    desk = TicketDesk(":memory:")
+    client = ticket_client(path, desk, Store(today="2026-12-21"))
+    for reason in ("not_found", "legal", "safety", "tool_error", "asked_for_human"):
+        assert desk.create("C-101", reason, "Help")["ok"]
+    assert desk.set_status("T-0004", "resolved")["ok"]
+    assert desk.set_status("T-0005", "resolved")["ok"]
+    assert desk.set_status("T-0005", "closed")["ok"]
+    listing = client.get(TICKETS).json()["tickets"]
+    assert [row["ticket_id"] for row in listing] == ["T-0003", "T-0001", "T-0002"]
+    url = TICKETS + "/T-0001"
+    assert client.get(url).json() == desk.get("T-0001")
+    missing = client.get(TICKETS + "/T-9999")
+    assert missing.status_code == 404 and missing.json() == {"detail": "Ticket not found."}
+    reply = "Your rider is on the way. Call 03001234567"
+    assert client.post(url + "/reply", json={"text": reply}).json() == {
+        "ok": True, "ticket_id": "T-0001", "status": "waiting_on_customer",
+    }
+    assert desk.get("T-0001")["staff_reply"] == reply
+    assert client.post(url + "/status", json={"status": "resolved"}).json() == {
+        "ok": True, "ticket_id": "T-0001", "status": "resolved",
+    }
+    for ticket_id in ("T-0001", "T-0005"):
+        before = desk.get(ticket_id)
+        route = f"{TICKETS}/{ticket_id}/status"
+        refused = client.post(route, json={"status": "open"}).json()
+        assert refused["ok"] is False and refused["error"]
+        assert desk.get(ticket_id) == before
+    updates = [row for row in events(path) if row["event"] == "ticket_updated"]
+    assert [row["status"] for row in updates] == ["waiting_on_customer", "resolved"]
+    assert "03001234567" not in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("action", ["approve", "reject", "already_paid"])
+def test_SB8_refund_decisions(tmp_path: Path, action: str) -> None:
+    path = tmp_path / "events.jsonl"
+    desk = TicketDesk(":memory:")
+    store = Store(today="2026-12-21")
+    client = ticket_client(path, desk, store)
+    assert desk.create(
+        "C-103", "refund_review", "Kettle", order_id="QB-1003",
+        refund={"sku": "E-401", "amount": 6500, "refund_reason": "not_working"},
+    )["ok"]
+    url = TICKETS + "/T-0001"
+    before = desk.get("T-0001")
+    if action == "already_paid":
+        assert store.issue_refund("QB-1003", "E-401", "not_working")["ok"]
+        refused = client.post(url + "/approve-refund").json()
+        assert refused["ok"] is False and refused["error"]
+        assert len(store.list_refunds()) == 1 and desk.get("T-0001") == before
+        assert [row["event"] for row in events(path)] == ["staff_login"]
+        return
+    if action == "approve":
+        assert client.post(url + "/approve-refund").json() == {
+            "ok": True, "refund_id": "RF-0001", "amount": 6500,
+        }
+        assert client.post(url + "/approve-refund").json()["ok"] is False
+        assert len(store.list_refunds()) == 1
+    else:
+        reject = url + "/reject-refund"
+        assert client.post(reject, json={"reason": "  "}).json()["ok"] is False
+        assert desk.get("T-0001") == before
+        reason = "Replacement sent. Call 03001234567"
+        assert client.post(reject, json={"reason": reason}).json() == {"ok": True}
+        assert desk.get("T-0001")["staff_reply"] == reason
+        assert not store.list_refunds()
+    assert desk.get("T-0001")["status"] == "resolved"
+    rows = events(path)
+    assert len([r for r in rows if r["event"] == "refund_paid"]) == int(action == "approve")
+    update, = [r for r in rows if r["event"] == "ticket_updated"]
+    assert update["status"] == "resolved" and update["customer_id"] == "C-103"
+    raw = path.read_text(encoding="utf-8")
+    assert "03001234567" not in raw and client.headers["Authorization"].split()[1] not in raw

@@ -5,9 +5,10 @@ from __future__ import annotations
 import secrets
 import time
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -28,7 +29,12 @@ from copilot.staff_chat import (
     run_staff_message,
 )
 from copilot.store import Store
-from copilot.tickets import REASONS, detect_handover
+from copilot.tickets import (
+    REASONS,
+    approve_refund_ticket,
+    detect_handover,
+    reject_refund_ticket,
+)
 from copilot.triage import TicketTriage, triage_message
 
 CHAT_ERROR_REPLY = (
@@ -273,6 +279,73 @@ def create_app(
             # Validation errors may include private model output.
             log_event(log_path, "error", where="staff triage", error=type(exc).__name__)
             raise HTTPException(503, "Triage is unavailable. Please try again.") from None
+
+    tickets = APIRouter(prefix="/api/staff/tickets", dependencies=[Depends(require_staff)])
+    # Keep competing staff decisions from interleaving a refund and its status change.
+    ticket_lock = Lock()
+
+    @tickets.get("")
+    def staff_tickets() -> dict[str, Any]:
+        """Show open tickets in the desk's priority order."""
+        return {"tickets": own_desk.open_tickets()}
+
+    @tickets.get("/{ticket_id}")
+    def staff_ticket(ticket_id: str) -> dict[str, Any]:
+        """Return full ticket details to staff."""
+        ticket = own_desk.get(ticket_id)
+        if ticket is None:
+            raise HTTPException(404, "Ticket not found.")
+        return ticket
+
+    def record_change(ticket_id: str, result: dict[str, Any]) -> dict[str, Any]:
+        """Audit successful changes without logging reply text or rejection reasons."""
+        if not result["ok"]:
+            return result
+        ticket = own_desk.get(ticket_id)
+        fields = {"customer_id": ticket["customer_id"], "ticket_id": ticket_id}
+        if "refund_id" in result:
+            log_event(
+                log_path, "refund_paid", **fields,
+                refund_id=result["refund_id"], amount=result["amount"],
+            )
+        log_event(log_path, "ticket_updated", **fields, status=ticket["status"])
+        return result
+
+    @tickets.post("/{ticket_id}/reply")
+    def ticket_reply(ticket_id: str, text: str = Body(embed=True)) -> dict[str, Any]:
+        """Save a reply and move the ticket to waiting_on_customer."""
+        if not text.strip():
+            return {"ok": False, "error": "Please give the reply text."}
+        with ticket_lock:
+            result = record_change(ticket_id, own_desk.reply(ticket_id, text))
+        if result["ok"]:
+            return {"ok": True, "ticket_id": ticket_id, "status": "waiting_on_customer"}
+        return result
+
+    @tickets.post("/{ticket_id}/status")
+    def ticket_status(ticket_id: str, status: str = Body(embed=True)) -> dict[str, Any]:
+        """Apply an allowed desk transition."""
+        with ticket_lock:
+            result = record_change(ticket_id, own_desk.set_status(ticket_id, status))
+        if result["ok"]:
+            return {"ok": True, "ticket_id": ticket_id, "status": status}
+        return result
+
+    @tickets.post("/{ticket_id}/approve-refund")
+    def ticket_approve(ticket_id: str) -> dict[str, Any]:
+        """Recheck the refund through the store before resolving the ticket."""
+        with ticket_lock:
+            result = approve_refund_ticket(own_desk, own_store, ticket_id)
+            return record_change(ticket_id, result)
+
+    @tickets.post("/{ticket_id}/reject-refund")
+    def ticket_reject(ticket_id: str, reason: str = Body(embed=True)) -> dict[str, Any]:
+        """Save the staff reason and resolve without payment."""
+        with ticket_lock:
+            result = reject_refund_ticket(own_desk, ticket_id, reason)
+            return record_change(ticket_id, result)
+
+    app.include_router(tickets)
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
