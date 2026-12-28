@@ -1,6 +1,6 @@
 # Client brief: QuickBasket Support Copilot (Phase 1 + Phase 2 merged)
 
-This file is the single client brief for the whole project. It merges the Phase 1 brief and the Phase 2 change request (`CLIENT-BRIEF-PHASE-2.md`, kept as the original change request). All rule numbers stay the same as in the original documents. The Phase 2 changes **X1 to X5** are applied in the rules below.
+This file is the single client brief for the whole project. It merges the Phase 1 brief, the Phase 2 change request (`CLIENT-BRIEF-PHASE-2.md`, kept as the original change request) and the staff web change request (Features 9 and 10, 2026-12-26). All rule numbers stay the same as in the original documents. The Phase 2 changes **X1 to X5** are applied in the rules below.
 
 ## Who we are
 QuickBasket is an online grocery and home store in Karachi. Every day hundreds of customers message us on WhatsApp and in the app: "Where is my order?", "The milk was spoiled", "I want my money back".
@@ -11,13 +11,13 @@ Our support team is small. Customers wait hours for simple answers. Staff give d
 ## What we want
 Two ways to use the same trust rules:
 
-1. **Staff copilot (Phase 1):** our support staff chat with an AI in the terminal. It looks up order data with tools, follows the refund rules exactly, resists jailbreaks, logs everything and asks a staff member before any money moves.
+1. **Staff copilot (Phase 1):** our support staff chat with an AI in the terminal or in the staff dashboard. It looks up order data with tools, follows the refund rules exactly, resists jailbreaks, logs everything and asks a staff member before any money moves.
 2. **Customer assistant (Phase 2):** customers chat with an AI on our website. It answers from our help center (RAG), looks up only the customer's own orders, pays small refunds (Rs 1,000 or less) by itself, and hands everything else to our team as a ticket. Our team works through tickets from the terminal.
 
 - All store data is in the `data/` folder (made-up data). For this project, **today is 21 December 2026**.
 - How to build it (files, names, settings, endpoints, tests) is in `TECH-REQUIREMENTS-PHASE-2.md` (merged technical rules for Phase 1 and Phase 2).
-- Backend: **FastAPI** (Python). Customer web chat frontend: **Next.js with TypeScript**.
-- Build the features in this order: 1, 2, 3 (Phase 1), then 4, 5, 6, 7, 8 (Phase 2). The bonus features come after.
+- One Next.js + TypeScript app in `web/` serves both roles through one FastAPI backend.
+- Build the features in this order: 1, 2, 3 (Phase 1), then 4, 5, 6, 7, 8 (Phase 2), then 9 and 10 (staff web change request). The bonus features come after.
 
 ---
 
@@ -269,7 +269,7 @@ Phase 1 built ticket triage as a bonus command. Phase 2 makes it mandatory: ever
 
 ## Feature 7: Customer web chat (Next.js + TypeScript)
 
-- **W1:** A login screen asks for customer ID and the last 4 phone digits, and shows a clear message when the login fails.
+- **W1:** Customer mode on the shared login asks for customer ID and the last 4 phone digits, and shows a clear message when the login fails.
 - **W2:** A chat screen shows the conversation, a message box and a Send button. While the assistant works, the button is disabled and a "typing…" note shows.
 - **W3:** Under each answer, the sources are shown.
 - **W4:** When a ticket is created, the chat shows its number and status.
@@ -301,10 +301,41 @@ All Phase 1 guardrails (G1 to G10) still apply to the customer assistant, except
 
 ---
 
-## Bonus (only after Features 1 to 8 are merged)
+## Feature 9: Staff backend (SB1 to SB10)
+
+The staff page and the customer page use the **same FastAPI server**. The staff routes are separate and protected. The terminal staff chat keeps working.
+
+- **SB1:** Staff log in with the shared `STAFF_PASSWORD` from the settings. A wrong password gets one clear message. If the setting is missing, staff login is off with a clear message. The password is never in the web page or a log.
+- **SB2:** Staff routes need a staff token. Staff tokens and customer tokens never open each other's routes. Staff logout stops the token. Tokens are never in a URL or a log.
+- **SB3:** Staff can chat with the Phase 1 copilot on the page. They see the tools used and the reply. Different chats share nothing. All Phase 1 tools, instructions, guardrails and logs apply.
+- **SB4:** A refund waits for staff approval with order, item, reason and amount. Staff approve or reject it in the same chat. A reject uses a reason, or `No reason given` when empty. A refund that breaks a money rule still fails.
+- **SB5:** Staff see one waiting refund at a time. The G9 limit of 2 refund calls per chat does not change.
+- **SB6:** Staff can read the same 8 log summary counts and the last readable log lines as the terminal.
+- **SB7:** Staff can triage one message and get category, priority, language, order ID, summary and needs-human.
+- **SB8:** Staff can list open tickets (urgent first), open one, reply, change status, approve a refund ticket and reject it with a reason. Refund approval checks every rule again.
+- **SB9:** Keep customer paths and responses unchanged. Allow only the configured shared web origin. Keep the health check public.
+- **SB10:** Staff password and API keys never appear in responses, browser files or logs. Only successful login returns the matching session token. Never bundle or log a token. Staff login writes a `staff_login` event with `ok` only.
+
+---
+
+## Feature 10: Staff web page (SW1 to SW8)
+
+Both roles use one login at `http://localhost:3000`. Customer is selected initially. Choosing Staff changes the credential fields. Only a successful backend login grants access. Each tab has one active role. Sign out to change roles.
+
+- **SW1:** Staff mode asks for the staff password and opens the dashboard on success. Show a clear error on failure. Keep the token in `sessionStorage` and out of URLs.
+- **SW2:** A staff dashboard with Chat, Logs, Triage and Tickets. The chat shows tool steps, a working note and the reply after the run or refund decision.
+- **SW3:** A waiting refund shows order, item, reason and amount with Approve and Reject. Reject asks for a reason. No refund is approved before the staff sees the details.
+- **SW4:** Logs show the 8 summary counts and the last 20 readable lines, with Refresh.
+- **SW5:** Triage shows category, priority, language, order ID, summary and needs-human. An empty message is not sent.
+- **SW6:** Tickets show open tickets urgent first. Staff can open a ticket, reply, change status, approve a refund ticket and reject it with a reason. Errors are clear.
+- **SW7:** New chat starts fresh. Log out forgets the staff token. A 401 returns to login. The dashboard has no customer login fields. Return to the shared login on logout and clear private data.
+- **SW8:** The staff page has no API keys or secrets and calls only the backend. It works on a laptop screen without horizontal scrolling. Type-check and production build pass.
+
+---
+
+## Bonus (only after Features 1 to 10 are merged)
 
 - Streaming replies in the web chat (show tool steps while the assistant works; the reply only after the output checks)
-- A staff web page (ticket list, reply, approve or reject refunds), protected by a staff password in the settings
 - Deploying the backend and the web chat online on free plans; keys only in the host's secret settings
 - Keyword search added to the vector search (hybrid search); show in E1 whether it helps
 - Reply-time targets by priority (urgent 1 hour, high 4 hours, normal 24 hours, low 48 hours) with overdue tickets shown first
@@ -312,7 +343,7 @@ All Phase 1 guardrails (G1 to G10) still apply to the customer assistant, except
 
 ## Not included
 - Real payments, SMS, WhatsApp or email
-- Real sign-up, passwords or password reset (the login is a pretend login)
+- Real customer sign-up, passwords or password reset (the customer login is a pretend login). Staff use one shared staff password, not personal accounts.
 - Uploading new help pages from the website
 - Answers from documents with search beyond the help center (RAG is only for `data/help/` in the customer assistant)
 

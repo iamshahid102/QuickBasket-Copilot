@@ -130,7 +130,7 @@ Each criterion becomes one test, named with its ID. Tests use the fake chat mode
 - Secrets grep is case-sensitive for values; test also checks `AIza` (the start of a Google API key) and the key setting names.
 
 ## 6. Not included
-- Streaming, staff web page, deployment, hybrid search, reply-time targets, LangSmith tracing (bonus)
+- Streaming, deployment, hybrid search, reply-time targets, LangSmith tracing (bonus). The staff web page is now Feature 10 (`specs/10-staff-web`).
 - A frontend test framework or browser automation
 - Persistent rate-limit/lock counters across restarts
 - Blocking encoded, translated or partial secret leaks (same known limit as Phase 1; the prompt and leak check cover the known cases)
