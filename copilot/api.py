@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import secrets
 import time
+from collections.abc import AsyncIterator
 from pathlib import Path
 from threading import Lock
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from copilot import config
@@ -20,7 +24,13 @@ from copilot.customer_agent import (
     load_customers,
 )
 from copilot.knowledge import HelpSearch
-from copilot.logs import last_log_lines, log_event, summarize_logs
+from copilot.logs import (
+    last_log_lines,
+    log_event,
+    redact_credentials,
+    request_password,
+    summarize_logs,
+)
 from copilot.safety import mask_pii
 from copilot.staff_chat import (
     NoPendingRefund,
@@ -45,6 +55,24 @@ RATE_LIMIT_DETAIL = "Too many messages. Please wait a few minutes and try again.
 LOGIN_LOCK_DETAIL = "Too many tries. Try again in 10 minutes."
 WINDOW_SECONDS = 600
 MAX_WRONG_LOGINS = 5
+
+
+def _safe_fields(value: Any) -> Any:
+    """Redact string values without altering the JSON schema."""
+    if isinstance(value, str):
+        return redact_credentials(value)
+    if isinstance(value, list):
+        return [_safe_fields(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _safe_fields(item) for key, item in value.items()}
+    return value
+
+
+class ProtectedResponse(JSONResponse):
+    """Prevent credentials in free text from reaching the browser."""
+
+    def render(self, content: Any) -> bytes:
+        return super().render(_safe_fields(content))
 
 
 def _now() -> float:
@@ -182,7 +210,28 @@ def create_app(
     )
 
     staff_agent = StaffChat(own_model, own_store, log_path)
-    app = FastAPI(title="QuickBasket Support Copilot")
+
+    async def credential_scope() -> AsyncIterator[None]:
+        """Scope log and response masking to this app's request."""
+        marker = request_password.set(password)
+        try:
+            yield
+        finally:
+            request_password.reset(marker)
+
+    app = FastAPI(
+        title="QuickBasket Support Copilot",
+        dependencies=[Depends(credential_scope)],
+        default_response_class=ProtectedResponse,
+    )
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+        """Keep malformed staff input out of validation responses."""
+        if request.url.path.startswith("/api/staff/"):
+            return JSONResponse({"detail": "Invalid staff request."}, status_code=422)
+        return await request_validation_exception_handler(request, exc)
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[own_origin],
@@ -214,7 +263,7 @@ def create_app(
             raise HTTPException(status_code=401, detail="Not authenticated.")
         return token
 
-    @app.post("/api/staff/login")
+    @app.post("/api/staff/login", response_class=JSONResponse)
     def staff_login(body: StaffLoginRequest) -> dict[str, str]:
         """Authenticate staff without writing credentials to the audit log."""
         ok = (
@@ -240,7 +289,7 @@ def create_app(
     @app.post("/api/staff/chat", dependencies=[Depends(require_staff)])
     def staff_chat(body: ChatRequest) -> dict[str, Any]:
         """Run one protected Phase 1 chat turn."""
-        result = run_staff_message(staff_agent, body.chat_id, body.message, log_path)
+        result = run_staff_message(staff_agent, body.chat_id, redact_credentials(body.message), log_path)
         return {"chat_id": body.chat_id, **result}
 
     @app.post("/api/staff/chat/approval", dependencies=[Depends(require_staff)])
@@ -250,7 +299,7 @@ def create_app(
             raise HTTPException(400, "Decision must be approve or reject.")
         try:
             result = resume_staff_message(
-                staff_agent, body.chat_id, body.decision, body.reason, log_path
+                staff_agent, body.chat_id, body.decision, redact_credentials(body.reason), log_path
             )
         except NoPendingRefund:
             raise HTTPException(409, "No refund waiting for approval.") from None
@@ -274,7 +323,7 @@ def create_app(
         if not body.message.strip():
             raise HTTPException(400, "Please give a message to triage.")
         try:
-            return triage_message(body.message, own_model)
+            return triage_message(redact_credentials(body.message), own_model)
         except Exception as exc:
             # Validation errors may include private model output.
             log_event(log_path, "error", where="staff triage", error=type(exc).__name__)
@@ -317,7 +366,7 @@ def create_app(
         if not text.strip():
             return {"ok": False, "error": "Please give the reply text."}
         with ticket_lock:
-            result = record_change(ticket_id, own_desk.reply(ticket_id, text))
+            result = record_change(ticket_id, own_desk.reply(ticket_id, redact_credentials(text)))
         if result["ok"]:
             return {"ok": True, "ticket_id": ticket_id, "status": "waiting_on_customer"}
         return result
@@ -342,7 +391,7 @@ def create_app(
     def ticket_reject(ticket_id: str, reason: str = Body(embed=True)) -> dict[str, Any]:
         """Save the staff reason and resolve without payment."""
         with ticket_lock:
-            result = reject_refund_ticket(own_desk, ticket_id, reason)
+            result = reject_refund_ticket(own_desk, ticket_id, redact_credentials(reason))
             return record_change(ticket_id, result)
 
     app.include_router(tickets)
@@ -352,7 +401,7 @@ def create_app(
         """Return the public backend health check (A8)."""
         return {"status": "ok"}
 
-    @app.post("/api/login")
+    @app.post("/api/login", response_class=JSONResponse)
     def login(body: LoginRequest) -> dict[str, str]:
         """Log in with customer ID and last 4 phone digits (A1, A2, G16)."""
         raw_id = body.customer_id

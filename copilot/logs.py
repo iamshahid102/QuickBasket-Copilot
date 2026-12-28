@@ -6,6 +6,7 @@ import json
 import re
 import time
 from collections import deque
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -22,9 +23,23 @@ _TEXT_LIMITS = {"message_in": 500, "message_out": 500, "guardrail_blocked": 200}
 FALLBACK_REPLY = "Sorry, something went wrong. Please try again."
 
 
+# Keep injected credentials local to the current request, including agent callbacks.
+request_password: ContextVar[str] = ContextVar("request_password", default="")
+
+
+def redact_credentials(text: str) -> str:
+    """Hide configured keys, the current staff password and session tokens."""
+    password = request_password.get()
+    if password:
+        text = text.replace(password, "[PASSWORD]")
+    # Both session types use token_urlsafe(32), producing 43 URL-safe characters.
+    text = re.sub(r"(?<![\w-])[A-Za-z0-9_-]{43}(?![\w-])", "[TOKEN]", text)
+    return config.redact_secrets(text)
+
+
 def _clean_text(text: str) -> str:
     """Remove API key values and hide personal data in text (L4)."""
-    return mask_pii(config.redact_secrets(text))
+    return mask_pii(redact_credentials(text))
 
 
 def _clean(value: Any) -> Any:
@@ -101,8 +116,6 @@ def format_log_line(line: dict[str, Any]) -> str:
         parts.append(f"{line.get('where', '')} {line.get('error', '')}")
 
     text = " ".join(part for part in parts if part != "")
-    # Both session types use token_urlsafe(32), producing 43 URL-safe characters.
-    text = re.sub(r"(?<![\w-])[A-Za-z0-9_-]{43}(?![\w-])", "[TOKEN]", text)
     return _clean_text(text).replace("\n", " ").replace("\r", " ")
 
 

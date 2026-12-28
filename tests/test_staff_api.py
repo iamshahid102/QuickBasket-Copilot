@@ -23,6 +23,7 @@ def client_for(
     path: Path, password: str | None = "test-staff", *,
     model: FakeChatModel | None = None, store: Store | None = None,
     desk: TicketDesk | None = None,
+    origin: str = "http://localhost:3000",
 ) -> TestClient:
     """Build an isolated offline app."""
     return TestClient(create_app(
@@ -30,7 +31,7 @@ def client_for(
         store=store or Store(today="2026-12-21"),
         desk=desk or TicketDesk(":memory:"),
         search=HelpSearch(fake_pinecone(), fake_embeddings()),
-        frontend_origin="http://localhost:3000",
+        frontend_origin=origin,
         max_messages=20,
         log_path=path,
         staff_password=password,
@@ -375,3 +376,67 @@ def test_SB8_refund_decisions(tmp_path: Path, action: str) -> None:
     assert update["status"] == "resolved" and update["customer_id"] == "C-103"
     raw = path.read_text(encoding="utf-8")
     assert "03001234567" not in raw and client.headers["Authorization"].split()[1] not in raw
+
+
+@pytest.mark.parametrize("origin", ["http://localhost:3000", "http://localhost:3100"])
+def test_SB9_cors_and_existing_routes(tmp_path: Path, origin: str) -> None:
+    """Both roles use the configured origin and the customer contract stays intact."""
+    client = client_for(tmp_path / "events.jsonl", origin=origin, model=FakeChatModel(replies=["Hi"]))
+    for route in ("/api/login", "/api/staff/login"):
+        for source in ("http://localhost:3000", "http://localhost:3100",
+                       "http://localhost:3001", "https://evil.example"):
+            response = client.options(route, headers={
+                "Origin": source, "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,content-type",
+            })
+            if source == origin:
+                assert response.status_code == 200
+                assert response.headers["access-control-allow-origin"] == origin
+            else:
+                assert response.status_code == 400
+                assert "access-control-allow-origin" not in response.headers
+    assert client.get("/api/health").json() == {"status": "ok"}
+    login = client.post("/api/login", json={"customer_id": "C-101", "last4": "4567"}).json()
+    assert set(login) == {"customer_id", "name", "token"}
+    client.headers["Authorization"] = "Bearer " + login["token"]
+    assert client.get("/api/tickets").json() == {"tickets": []}
+    chat = client.post("/api/chat", json={"chat_id": "a", "message": "Hello"})
+    assert set(chat.json()) == {"chat_id", "reply", "sources", "ticket"}
+    assert client.post("/api/logout").json() == {"ok": True}
+    assert client.get("/api/tickets").status_code == 401
+
+
+def test_SB10_no_secrets_in_responses_or_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "events.jsonl"
+    monkeypatch.setenv("GOOGLE_API_KEY", "fake-google-value")
+    monkeypatch.setenv("PINECONE_API_KEY", "fake-index-value")
+    model = FakeChatModel(replies=[])
+    desk = TicketDesk(":memory:")
+    desk.create("C-101", "not_found", "Help")
+    client = client_for(path, model=model, desk=desk)
+    customer = client.post("/api/login", json={"customer_id": "C-101", "last4": "4567"})
+    login = client.post("/api/staff/login", json={"password": "test-staff"})
+    token = login.json()["token"]
+    client.headers["Authorization"] = "Bearer " + token
+    private = ["test-staff", "fake-google-value", "fake-index-value", customer.json()["token"], token]
+    text = " ".join(private)
+    model.replies.extend([text, {
+        "category": "other", "priority": "normal", "language": "english",
+        "order_id": None, "needs_human": False, "summary": "Help",
+    }])
+    responses = [
+        client.post(CHAT, json={"chat_id": "a", "message": text}),
+        client.post("/api/staff/triage", json={"message": "Help"}),
+        client.post(TICKETS + "/T-0001/reply", json={"text": "Checking"}),
+        client.get("/api/staff/logs"),
+    ]
+    assert all(r.status_code == 200 for r in responses)
+    invalid = client.post(CHAT, json={"message": text})
+    assert invalid.status_code == 422
+    for value in private:
+        assert value not in path.read_text(encoding="utf-8")
+        assert all(value not in r.text for r in [*responses, invalid])
+    entry, = [r for r in events(path) if r["event"] == "staff_login"]
+    assert set(entry) == {"time", "level", "event", "ok"}
+    assert entry["ok"] is True
+    assert all(value not in login.text for value in private[:-1])
